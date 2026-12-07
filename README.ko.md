@@ -1,5 +1,11 @@
 # kagent-agy-bridge
 
+[![Build](https://img.shields.io/github/actions/workflow/status/antfrog/kagent-agy-bridge/image.yaml?branch=main&label=build)](https://github.com/antfrog/kagent-agy-bridge/actions/workflows/image.yaml)
+[![Lint](https://img.shields.io/github/actions/workflow/status/antfrog/kagent-agy-bridge/lint.yaml?branch=main&label=lint)](https://github.com/antfrog/kagent-agy-bridge/actions/workflows/lint.yaml)
+[![GHCR](https://ghcr-badge.egpl.dev/antfrog/kagent-agy-bridge/latest_tag?label=ghcr&color=%23007ec6)](https://github.com/antfrog/kagent-agy-bridge/pkgs/container/kagent-agy-bridge)
+[![Go Version](https://img.shields.io/github/go-mod/go-version/antfrog/kagent-agy-bridge)](go.mod)
+[![License](https://img.shields.io/github/license/antfrog/kagent-agy-bridge)](LICENSE)
+
 [English](README.md) | 한국어 | [日本語](README.ja.md)
 
 [kagent](https://kagent.dev/)에서 [Antigravity CLI (`agy`)](https://antigravity.google/docs/install/?tab=cli)를 BYO(Bring Your Own) 에이전트로 사용할 수 있게 해 주는 브리지입니다.
@@ -103,7 +109,7 @@ docker run --rm --entrypoint /usr/local/bin/install-agy agy-bridge:local
 
 ### CI 및 이미지 배포
 
-- **Pull Request**가 열리면 `linux/amd64` 이미지 빌드, Go 테스트, CLI 설치 스모크 테스트가 자동으로 실행됩니다.
+- **Pull Request 및 `main` 푸시** 시 `linux/amd64` 이미지 빌드, Go 테스트, CLI 설치 스모크 테스트, 린트 검사(`gofmt`, `go vet`, `shellcheck`)가 자동으로 실행됩니다.
 - **릴리스**는 `main` 브랜치의 커밋에 `vMAJOR.MINOR.PATCH` 태그를 푸시하면 트리거됩니다. GitHub Actions가 저장소의 `GITHUB_TOKEN`을 사용해 `ghcr.io/antfrog/kagent-agy-bridge`에 이미지를 게시합니다.
 - **메인테이너 체크리스트**:
   - `v*` 태그의 생성 및 수정 권한은 메인테이너로 제한하세요.
