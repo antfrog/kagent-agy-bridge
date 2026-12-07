@@ -1,31 +1,119 @@
 # kagent-agy-bridge
 
-Use the [Antigravity CLI](https://antigravity.google/docs/install/?tab=cli) from a kagent Bring Your Own agent. A kagent Actor accepts text chat over A2A and forwards each turn to a runner. The runner calls the Antigravity Agent Client Protocol (ACP) over standard input and output.
+English | [한국어](README.ko.md) | [日本語](README.ja.md)
 
-## Deploy
+Use the [Antigravity CLI (`agy`)](https://antigravity.google/docs/install/?tab=cli) inside [kagent](https://kagent.dev/) as a Bring Your Own (BYO) agent.
 
-- Use kagent 1.0.1 and Agent Substrate 1.0.0. The image targets `linux/amd64`.
-- Run the image with the `runner` argument on a private network. Set `AGY_BRIDGE_TOKEN` from a Kubernetes Secret with a value of at least 32 bytes. The runner listens on port 8080 and responds to `GET /readyz`. This endpoint checks HTTP availability.
-- Run `/usr/local/bin/install-agy` in an init container using the same image. Mount a shared writable volume at `/opt/agy` for both containers. The installer fetches the official Antigravity CLI, checks its SHA-512 digest and version, and installs it as `/opt/agy/agy`.
-- Give the runner a writable home at `/home/agy` and workspace under `/tmp`. The containers run as UID/GID 1000. Sign in as the account owner with `kubectl exec -it deployment/agy -- env HOME=/home/agy /opt/agy/agy acp --login`, substituting your deployment name. Sign in again when the runner home is recreated.
-- Use the image with the `actor` argument in your BYO agent. Set `AGY_RUNNER_URL` to the runner's HTTP origin, without a trailing slash. Configure the Substrate egress policy to replace the Actor's placeholder bearer header with the runner Secret for that origin. The Actor uses the kagent bootstrap configuration in `/config` and stores the linked Antigravity session ID in `/data`.
+`kagent-agy-bridge` connects kagent's A2A (Agent-to-Agent) text chat interface to the Antigravity CLI over its Agent Client Protocol (ACP), letting you run Antigravity as a managed agent in Kubernetes.
 
-The runner uses the signed-in Google account. Limit access to that account's owner. The bridge accepts text only, handles one turn at a time, and uses Antigravity's plan mode.
+---
 
-## Build and release
+## How It Works
+
+The same container image runs in two roles: **Actor** and **Runner**.
+
+```mermaid
+flowchart LR
+    K["kagent"] -->|"A2A text chat"| A["Actor (agy-bridge actor)"]
+    A -->|"HTTP POST /v1/turn + placeholder token"| E["Agent Substrate Egress"]
+    E -->|"Replaces with AGY_BRIDGE_TOKEN"| R["Runner (agy-bridge runner)"]
+    R -->|"ACP over stdin/stdout"| CLI["Antigravity CLI (/opt/agy/agy)"]
+```
+
+1. **Actor (`agy-bridge actor`)** — Runs as your kagent BYO agent. It receives text messages over A2A, tracks the Antigravity session ID, and forwards each turn to the Runner.
+2. **Runner (`agy-bridge runner`)** — Runs on a private network. It validates the shared bearer token, launches `/opt/agy/agy acp` over stdin/stdout, and returns Antigravity's response.
+3. **Installer (`/usr/local/bin/install-agy`)** — Runs in an init container alongside the Runner. It downloads the official Antigravity CLI directly from Google, verifies its SHA-512 checksum and version, and installs it to `/opt/agy/agy`.
+
+---
+
+## Requirements
+
+- **kagent**: `1.0.1`
+- **Agent Substrate**: `1.0.0`
+- **Platform**: `linux/amd64`
+- **Container user**: runs as UID/GID `1000:1000`
+
+---
+
+## Deployment
+
+### 1. Deploy the Runner
+
+Run the bridge image on a **private network** with the `runner` argument:
+
+- **Init container**: Use the same image with entrypoint `/usr/local/bin/install-agy`. Mount a shared writable volume at `/opt/agy` in both the init container and the Runner container.
+- **Writable directories**: Mount writable storage for the Runner's home directory at `/home/agy` and workspace area under `/tmp` (owned by or writable by UID/GID `1000`).
+- **Authentication token**: Set `AGY_BRIDGE_TOKEN` from a Kubernetes Secret (must be at least **32 bytes**).
+- **Port & health check**: The Runner listens on port `8080` and exposes `GET /readyz` (returns HTTP `204` when the HTTP server is up).
+
+### 2. Sign In to Google
+
+The Runner authenticates with Antigravity using a Google account stored in `/home/agy`. Sign in as the account owner from inside the Runner pod:
 
 ```sh
+kubectl exec -it deployment/agy -- env HOME=/home/agy /opt/agy/agy acp --login
+```
+
+*(Replace `deployment/agy` with your actual Runner deployment name.)*
+
+> **Note:** If `/home/agy` is wiped or recreated, you will need to sign in again.
+
+### 3. Deploy the Actor (kagent BYO Agent)
+
+Configure your kagent BYO agent to use the same image with the `actor` argument:
+
+- **Runner URL**: Set `AGY_RUNNER_URL` to the Runner's HTTP origin **without a trailing slash** (for example, `http://agy-runner.default.svc.cluster.local:8080`).
+- **Egress policy**: Configure the Agent Substrate egress policy to replace the Actor's placeholder `Authorization` bearer header with the Runner's `AGY_BRIDGE_TOKEN` Secret for that origin.
+- **Paths**: The Actor reads kagent's bootstrap configuration from `/config` and stores the linked Antigravity session ID in `/data`.
+
+### Configuration Summary
+
+| Component | Argument / Entrypoint | Environment Variables | Volumes / Paths | Network |
+| --- | --- | --- | --- | --- |
+| **Init container** | `/usr/local/bin/install-agy` | — | `/opt/agy` (writable, shared with Runner) | Outbound HTTPS to Google |
+| **Runner** | `runner` | `AGY_BRIDGE_TOKEN` (Secret, ≥ 32 bytes) | `/opt/agy` (from init), `/home/agy` (writable), `/tmp` (writable) | Listens on `:8080` (`GET /readyz`, `POST /v1/turn`) |
+| **Actor** | `actor` | `AGY_RUNNER_URL` (no trailing `/`) | `/config` (kagent bootstrap), `/data` (session state) | A2A via kagent; egress to Runner via Substrate |
+
+---
+
+## Security & Limitations
+
+- **Single account owner**: The Runner uses the signed-in Google account. Restrict access to that account's owner only.
+- **Text-only**: The bridge accepts text messages only (prompts up to 16 KiB, replies up to 256 KiB, 2-minute timeout per turn).
+- **One turn at a time**: The Runner processes a single turn concurrently; overlapping requests return HTTP `429`.
+- **Plan mode**: Antigravity runs in `plan` mode, and ACP tool/permission requests are automatically declined.
+- **Terms of service**: The container image contains only this bridge and the installer script—the installer downloads the Antigravity CLI directly from Google. Use of Antigravity is subject to [Google's Terms of Service](https://antigravity.google/terms).
+
+---
+
+## Development & Release
+
+### Local Build & Test
+
+```sh
+# Run unit tests
 go test -mod=readonly ./...
+
+# Build the container image
 docker buildx build --platform linux/amd64 --load -t agy-bridge:local .
+
+# Smoke-test the Antigravity CLI installer
 docker run --rm --entrypoint /usr/local/bin/install-agy agy-bridge:local
 ```
 
-Pull requests run the build, Go tests, and installer smoke test. A `vMAJOR.MINOR.PATCH` tag on a commit from `main` publishes the bridge image to `ghcr.io/antfrog/kagent-agy-bridge` using the repository's GitHub Actions token. Restrict creation and updating of `v*` tags to maintainers. Make the GHCR package public after its first publish and use the digest from the workflow summary in deployments.
+### CI & Publishing
 
-The image includes the bridge and installer. The installer downloads the CLI directly from Google. Use of Antigravity is subject to [Google's terms](https://antigravity.google/terms).
+- **Pull requests** automatically build the `linux/amd64` image, run Go tests, and verify the CLI installer.
+- **Releases** are triggered by pushing a `vMAJOR.MINOR.PATCH` tag on a commit from `main`. GitHub Actions publishes the image to `ghcr.io/antfrog/kagent-agy-bridge` using the repository's `GITHUB_TOKEN`.
+- **Maintainer checklist**:
+  - Restrict creating and updating `v*` tags to maintainers.
+  - Make the GHCR package public after the first publish.
+  - Pin deployments to the image digest printed in the workflow summary.
 
-## License and coffee
+---
+
+## License
 
 Feel free to use this project commercially, modify it, and share it under the [Apache License 2.0](LICENSE).
 
-If it helped you, buy me a coffee. ☕ It's entirely optional.
+If this project helped you, buy me a coffee. ☕ It's entirely optional.

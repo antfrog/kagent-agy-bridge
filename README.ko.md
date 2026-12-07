@@ -1,0 +1,119 @@
+# kagent-agy-bridge
+
+[English](README.md) | 한국어 | [日本語](README.ja.md)
+
+[kagent](https://kagent.dev/)에서 [Antigravity CLI (`agy`)](https://antigravity.google/docs/install/?tab=cli)를 BYO(Bring Your Own) 에이전트로 사용할 수 있게 해 주는 브리지입니다.
+
+`kagent-agy-bridge`는 kagent의 A2A(Agent-to-Agent) 텍스트 채팅 인터페이스와 Antigravity CLI의 ACP(Agent Client Protocol)를 연결하여, Kubernetes 환경에서 Antigravity를 kagent 에이전트로 실행할 수 있게 해 줍니다.
+
+---
+
+## 동작 방식
+
+하나의 컨테이너 이미지가 **Actor**와 **Runner** 두 가지 역할로 동작합니다.
+
+```mermaid
+flowchart LR
+    K["kagent"] -->|"A2A 텍스트 채팅"| A["Actor (agy-bridge actor)"]
+    A -->|"HTTP POST /v1/turn + 플레이스홀더 토큰"| E["Agent Substrate Egress"]
+    E -->|"AGY_BRIDGE_TOKEN으로 치환"| R["Runner (agy-bridge runner)"]
+    R -->|"stdin/stdout ACP 통신"| CLI["Antigravity CLI (/opt/agy/agy)"]
+```
+
+1. **Actor (`agy-bridge actor`)** — kagent의 BYO 에이전트로 실행됩니다. A2A를 통해 텍스트 메시지를 받아 Antigravity 세션 ID를 관리하고, 각 대화 턴을 Runner로 전달합니다.
+2. **Runner (`agy-bridge runner`)** — 프라이빗 네트워크에서 실행됩니다. 공유 Bearer 토큰을 검증한 뒤 `/opt/agy/agy acp`를 stdin/stdout으로 호출하고, Antigravity의 응답을 반환합니다.
+3. **설치 스크립트 (`/usr/local/bin/install-agy`)** — Runner와 함께 init 컨테이너에서 실행됩니다. Google에서 공식 Antigravity CLI를 직접 다운로드하고 SHA-512 체크섬과 버전을 검증한 뒤 `/opt/agy/agy`에 설치합니다.
+
+---
+
+## 요구 사항
+
+- **kagent**: `1.0.1`
+- **Agent Substrate**: `1.0.0`
+- **플랫폼**: `linux/amd64`
+- **컨테이너 사용자**: UID/GID `1000:1000`으로 실행
+
+---
+
+## 배포 방법
+
+### 1. Runner 배포
+
+브리지 이미지를 **프라이빗 네트워크**에서 `runner` 인자와 함께 실행하세요.
+
+- **Init 컨테이너**: 동일한 이미지의 엔트리포인트를 `/usr/local/bin/install-agy`로 실행합니다. init 컨테이너와 Runner 컨테이너 모두 `/opt/agy` 경로에 쓰기 가능한 공유 볼륨을 마운트하세요.
+- **쓰기 가능한 디렉터리**: Runner의 홈 디렉터리(`/home/agy`)와 작업 공간(`/tmp`)에 쓰기 가능한 스토리지를 마운트하세요(UID/GID `1000`이 쓸 수 있어야 합니다).
+- **인증 토큰**: `AGY_BRIDGE_TOKEN` 환경 변수를 Kubernetes Secret으로 주입하세요(**32바이트 이상**이어야 합니다).
+- **포트 및 헬스 체크**: Runner는 `8080` 포트에서 요청을 수신하며 `GET /readyz` 엔드포인트를 제공합니다(HTTP 서버가 정상 동작 중이면 `204` 반환).
+
+### 2. Google 계정 로그인
+
+Runner는 `/home/agy`에 저장된 Google 계정으로 Antigravity에 인증합니다. Runner 파드에서 계정 소유자 권한으로 로그인하세요.
+
+```sh
+kubectl exec -it deployment/agy -- env HOME=/home/agy /opt/agy/agy acp --login
+```
+
+*(위 명령의 `deployment/agy`는 실제 Runner Deployment 이름으로 바꿔서 실행하세요.)*
+
+> **참고:** `/home/agy`가 초기화되거나 재생성되면 다시 로그인해야 합니다.
+
+### 3. Actor (kagent BYO 에이전트) 배포
+
+kagent BYO 에이전트에서 동일한 이미지를 `actor` 인자와 함께 사용하도록 설정하세요.
+
+- **Runner URL**: `AGY_RUNNER_URL`에 Runner의 HTTP 오리진을 **끝에 슬래시(`/`) 없이** 설정하세요(예: `http://agy-runner.default.svc.cluster.local:8080`).
+- **Egress 정책**: Agent Substrate의 egress 정책을 구성하여, 해당 오리진으로 나가는 요청의 플레이스홀더 `Authorization` Bearer 헤더를 Runner의 `AGY_BRIDGE_TOKEN` Secret으로 치환하도록 설정하세요.
+- **마운트 경로**: Actor는 `/config`에서 kagent 부트스트랩 설정을 읽고, 연결된 Antigravity 세션 ID를 `/data`에 저장합니다.
+
+### 설정 요약
+
+| 구성 요소 | 인자 / 엔트리포인트 | 환경 변수 | 볼륨 / 경로 | 네트워크 |
+| --- | --- | --- | --- | --- |
+| **Init 컨테이너** | `/usr/local/bin/install-agy` | — | `/opt/agy` (쓰기 가능, Runner와 공유) | Google로의 아웃바운드 HTTPS |
+| **Runner** | `runner` | `AGY_BRIDGE_TOKEN` (Secret, 32바이트 이상) | `/opt/agy` (init에서 공유), `/home/agy` (쓰기 가능), `/tmp` (쓰기 가능) | `:8080` 수신 (`GET /readyz`, `POST /v1/turn`) |
+| **Actor** | `actor` | `AGY_RUNNER_URL` (끝에 `/` 제외) | `/config` (kagent 부트스트랩), `/data` (세션 상태) | kagent A2A; Substrate를 통해 Runner 호출 |
+
+---
+
+## 보안 및 제한 사항
+
+- **단일 계정 소유자 전용**: Runner는 로그인된 Google 계정을 사용합니다. 해당 계정 소유자만 접근할 수 있도록 권한을 제한하세요.
+- **텍스트 전용**: 텍스트 메시지만 지원합니다(프롬프트 최대 16 KiB, 응답 최대 256 KiB, 턴당 타임아웃 2분).
+- **한 번에 하나의 턴만 처리**: Runner는 동시에 하나의 요청만 처리하며, 중복 요청 시 HTTP `429`를 반환합니다.
+- **Plan 모드**: Antigravity는 `plan` 모드로 실행되며, ACP 도구 및 권한 요청은 자동으로 거절됩니다.
+- **이용 약관**: 컨테이너 이미지에는 브리지와 설치 스크립트만 포함되어 있으며, Antigravity CLI는 설치 스크립트가 Google에서 직접 다운로드합니다. Antigravity 사용에는 [Google 이용 약관](https://antigravity.google/terms)이 적용됩니다.
+
+---
+
+## 개발 및 릴리스
+
+### 로컬 빌드 및 테스트
+
+```sh
+# 단위 테스트 실행
+go test -mod=readonly ./...
+
+# 컨테이너 이미지 빌드
+docker buildx build --platform linux/amd64 --load -t agy-bridge:local .
+
+# Antigravity CLI 설치 스크립트 스모크 테스트
+docker run --rm --entrypoint /usr/local/bin/install-agy agy-bridge:local
+```
+
+### CI 및 이미지 배포
+
+- **Pull Request**가 열리면 `linux/amd64` 이미지 빌드, Go 테스트, CLI 설치 스모크 테스트가 자동으로 실행됩니다.
+- **릴리스**는 `main` 브랜치의 커밋에 `vMAJOR.MINOR.PATCH` 태그를 푸시하면 트리거됩니다. GitHub Actions가 저장소의 `GITHUB_TOKEN`을 사용해 `ghcr.io/antfrog/kagent-agy-bridge`에 이미지를 게시합니다.
+- **메인테이너 체크리스트**:
+  - `v*` 태그의 생성 및 수정 권한은 메인테이너로 제한하세요.
+  - 첫 이미지 게시 후 GHCR 패키지를 공개(public)로 전환하세요.
+  - 실제 배포 시에는 워크플로 요약(summary)에 출력된 이미지 다이제스트(`@sha256:...`)를 고정하여 사용하세요.
+
+---
+
+## 라이선스
+
+이 프로젝트는 [Apache License 2.0](LICENSE) 하에 제공됩니다. 상업적 이용, 수정, 배포 모두 자유롭게 하실 수 있습니다.
+
+이 프로젝트가 도움이 되었다면 커피 한 잔 사 주세요. ☕ 물론 완전히 선택 사항입니다!
