@@ -9,6 +9,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2asrv"
 )
 
 func TestResumeACPConversation(t *testing.T) {
@@ -61,5 +64,55 @@ func TestRunnerRequiresGatewayCredential(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("forwarded %d requests, expected one", calls)
+	}
+}
+
+func TestActorForwardsTemplateInstructions(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		instructions string
+		message      string
+		want         string
+	}{
+		{name: "plain", message: "an event", want: "an event"},
+		{
+			name: "configured", instructions: "Diagnose the outage.", message: "an event",
+			want: "Agent instructions:\nDiagnose the outage.\n\nUser message:\nan event",
+		},
+		{name: "blank message", instructions: "Diagnose the outage.", message: " "},
+		{name: "combined limit", instructions: "Diagnose the outage.", message: strings.Repeat("x", maxPromptBytes)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var input turn
+				if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if tc.want == "" || input.Prompt != tc.want {
+					t.Errorf("unexpected forwarded prompt (%d bytes)", len(input.Prompt))
+				}
+				_ = json.NewEncoder(w).Encode(answer{SessionID: "session", Text: "response"})
+			}))
+			defer server.Close()
+
+			executor := actorExecutor{
+				endpoint: server.URL, client: server.Client(), stateDir: t.TempDir(), instructions: tc.instructions,
+			}
+			request := &a2asrv.ExecutorContext{
+				ContextID: "context", Message: a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(tc.message)),
+			}
+			got, err := executor.prompt(context.Background(), request)
+			if tc.want == "" {
+				if err == nil {
+					t.Fatal("expected invalid message to be rejected")
+				}
+				return
+			}
+			if err != nil || got != "response" {
+				t.Fatalf("answer = %q, error = %v", got, err)
+			}
+		})
 	}
 }
