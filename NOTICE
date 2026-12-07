@@ -1,0 +1,10 @@
+kagent-agy-bridge
+Copyright 2026 antfrog
+
+The actor setup adapts the BYO A2A example from kagent v1.0.1.
+Source: https://github.com/kagent-dev/kagent/blob/v1.0.1/go/core/test/byoa2a/main.go
+License: Apache License 2.0 (see LICENSE)
+
+The bridge uses the kagent Go SDK and A2A Go SDK under Apache License 2.0.
+Source: https://github.com/kagent-dev/kagent/tree/v1.0.1/go
+Source: https://github.com/a2aproject/a2a-go/tree/v2.7.0

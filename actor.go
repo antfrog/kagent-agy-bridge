@@ -1,0 +1,152 @@
+// The kagent BYO A2A setup is adapted from the Apache-2.0 licensed kagent example.
+package main
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"iter"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2asrv"
+	"github.com/kagent-dev/kagent/go/adk/pkg/app"
+	"github.com/kagent-dev/kagent/go/adk/pkg/config"
+	"github.com/kagent-dev/kagent/go/pkg/logging"
+)
+
+type actorExecutor struct {
+	endpoint string
+	client   *http.Client
+	stateDir string
+}
+
+func (e actorExecutor) Execute(ctx context.Context, request *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
+	return func(yield func(a2a.Event, error) bool) {
+		if !yield(a2a.NewSubmittedTask(request, request.Message), nil) {
+			return
+		}
+		text, err := e.prompt(ctx, request)
+		state := a2a.TaskStateCompleted
+		if err != nil {
+			state = a2a.TaskStateFailed
+			text = err.Error()
+		}
+		message := a2a.NewMessage(a2a.MessageRoleAgent, a2a.NewTextPart(text))
+		message.ContextID, message.TaskID = request.ContextID, request.TaskID
+		yield(a2a.NewStatusUpdateEvent(request, state, message), nil)
+	}
+}
+
+func (actorExecutor) Cancel(_ context.Context, request *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
+	return func(yield func(a2a.Event, error) bool) {
+		yield(a2a.NewStatusUpdateEvent(request, a2a.TaskStateCanceled, nil), nil)
+	}
+}
+
+func (e actorExecutor) prompt(ctx context.Context, request *a2asrv.ExecutorContext) (string, error) {
+	var parts []string
+	for _, part := range request.Message.Parts {
+		if _, ok := part.Content.(a2a.Text); !ok {
+			return "", errors.New("Antigravity accepts text messages only")
+		}
+		parts = append(parts, part.Text())
+	}
+	prompt := strings.Join(parts, "\n")
+	if strings.TrimSpace(prompt) == "" || len(prompt) > maxPromptBytes {
+		return "", errors.New("Provide a text message of at most 16 KiB")
+	}
+	stateFile := filepath.Join(e.stateDir, "agy-session-id")
+	previous, err := os.ReadFile(stateFile)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", errors.New("Could not read the Antigravity session")
+	}
+
+	payload, err := json.Marshal(turn{ContextID: request.ContextID, SessionID: string(previous), Prompt: prompt})
+	if err != nil {
+		return "", err
+	}
+	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, e.endpoint+"/v1/turn", bytes.NewReader(payload))
+	if err != nil {
+		return "", errors.New("Invalid Antigravity bridge address")
+	}
+	httpRequest.Header.Set("Content-Type", "application/json")
+	// The Substrate egress gateway replaces this placeholder with the scoped Secret.
+	httpRequest.Header.Set("Authorization", "Bearer placeholder")
+	resp, err := e.client.Do(httpRequest)
+	if err != nil {
+		return "", errors.New("Could not reach the Antigravity bridge")
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusPreconditionRequired:
+		return "", errors.New("Antigravity Google login is required on the agy Pod")
+	case http.StatusTooManyRequests:
+		return "", errors.New("Antigravity is handling another request. Try again shortly")
+	default:
+		return "", fmt.Errorf("Antigravity returned HTTP %d", resp.StatusCode)
+	}
+	var response answer
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 6*maxReplyBytes+2048)).Decode(&response); err != nil ||
+		response.SessionID == "" || len(response.SessionID) > 128 || len(response.Text) > maxReplyBytes {
+		return "", errors.New("Invalid Antigravity reply")
+	}
+	if len(previous) == 0 {
+		staged := stateFile + ".tmp"
+		if err := os.WriteFile(staged, []byte(response.SessionID), 0600); err != nil {
+			return "", errors.New("Could not store the Antigravity session")
+		}
+		if err := os.Rename(staged, stateFile); err != nil {
+			return "", errors.New("Could not store the Antigravity session")
+		}
+	}
+	return response.Text, nil
+}
+
+func serveActor() error {
+	endpoint := os.Getenv("AGY_RUNNER_URL")
+	if endpoint == "" {
+		return errors.New("AGY_RUNNER_URL is required")
+	}
+	if err := config.MaterializeFromBootstrap(context.Background(), "/config"); err != nil {
+		return err
+	}
+	compiled, err := config.LoadAgentConfig("/config/config.json")
+	if err != nil {
+		return err
+	}
+	runtime := config.ProcessConfig(compiled)
+	logger, err := logging.New(os.Stderr, cmp.Or(runtime.LogLevel, "info"))
+	if err != nil {
+		return err
+	}
+	executor := actorExecutor{
+		endpoint: endpoint,
+		stateDir: "/data",
+		client: &http.Client{
+			Timeout:       turnTimeout + 10*time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
+	application, err := app.New(app.AppConfig{
+		ControlPlaneURL:  runtime.ControlPlaneUrl,
+		MaxContentLength: runtime.MaxContentLength,
+		AgentCard:        a2a.AgentCard{Name: "agy", Version: "1", Capabilities: a2a.AgentCapabilities{Streaming: true}},
+		Port:             fmt.Sprint(cmp.Or(runtime.GetPort(), 80)),
+		AppName:          cmp.Or(runtime.Name, "agy"),
+		Logger:           logger,
+	}, executor)
+	if err != nil {
+		return err
+	}
+	return application.Run()
+}
