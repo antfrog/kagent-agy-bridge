@@ -1,5 +1,11 @@
 # kagent-agy-bridge
 
+[![Build](https://img.shields.io/github/actions/workflow/status/antfrog/kagent-agy-bridge/image.yaml?branch=main&label=build)](https://github.com/antfrog/kagent-agy-bridge/actions/workflows/image.yaml)
+[![Lint](https://img.shields.io/github/actions/workflow/status/antfrog/kagent-agy-bridge/lint.yaml?branch=main&label=lint)](https://github.com/antfrog/kagent-agy-bridge/actions/workflows/lint.yaml)
+[![GHCR](https://ghcr-badge.egpl.dev/antfrog/kagent-agy-bridge/latest_tag?label=ghcr&color=%23007ec6)](https://github.com/antfrog/kagent-agy-bridge/pkgs/container/kagent-agy-bridge)
+[![Go Version](https://img.shields.io/github/go-mod/go-version/antfrog/kagent-agy-bridge)](go.mod)
+[![License](https://img.shields.io/github/license/antfrog/kagent-agy-bridge)](LICENSE)
+
 English | [한국어](README.ko.md) | [日本語](README.ja.md)
 
 Use the [Antigravity CLI (`agy`)](https://antigravity.google/docs/install/?tab=cli) inside [kagent](https://kagent.dev/) as a Bring Your Own (BYO) agent.
@@ -103,7 +109,7 @@ docker run --rm --entrypoint /usr/local/bin/install-agy agy-bridge:local
 
 ### CI & Publishing
 
-- **Pull requests** automatically build the `linux/amd64` image, run Go tests, and verify the CLI installer.
+- **Pull requests and `main` pushes** automatically run the `linux/amd64` image build, Go tests, CLI installer verification, and lint checks (`gofmt`, `go vet`, `shellcheck`).
 - **Releases** are triggered by pushing a `vMAJOR.MINOR.PATCH` tag on a commit from `main`. GitHub Actions publishes the image to `ghcr.io/antfrog/kagent-agy-bridge` using the repository's `GITHUB_TOKEN`.
 - **Maintainer checklist**:
   - Restrict creating and updating `v*` tags to maintainers.

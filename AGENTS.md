@@ -29,15 +29,21 @@ Always do all work inside a dedicated git worktree under `.worktrees/` (already 
 - `bridge_test.go` — Go unit tests for ACP session handling and runner token validation.
 - `Dockerfile` — Multi-stage `linux/amd64` image (`golang` build + `alpine` runtime as UID/GID `1000:1000`).
 - `install-agy.sh` — Init-container script that downloads, SHA-512 verifies, and installs the Antigravity CLI to `/opt/agy/agy`.
-- `.github/workflows/image.yaml` — CI verification on PRs and GHCR image publishing on `vMAJOR.MINOR.PATCH` tags from `main`.
+- `.github/workflows/image.yaml` — CI build/test verification on PRs & `main`, and GHCR image publishing on `vMAJOR.MINOR.PATCH` tags from `main`.
+- `.github/workflows/lint.yaml` — CI lint checks (`gofmt`, `go vet`, `shellcheck`) on PRs & `main`.
 
 ## Verification
 
 Run the relevant checks from inside your worktree before opening or updating a PR:
 
 ```sh
-# Go unit tests
+# Go formatting, vet, and unit tests
+gofmt -l .
+go vet -mod=readonly ./...
 go test -mod=readonly ./...
+
+# Shell script lint (when install-agy.sh changes)
+shellcheck install-agy.sh
 
 # Container image build (when Dockerfile, Go code, or install-agy.sh changes)
 docker buildx build --platform linux/amd64 --load -t agy-bridge:local .

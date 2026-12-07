@@ -1,5 +1,11 @@
 # kagent-agy-bridge
 
+[![Build](https://img.shields.io/github/actions/workflow/status/antfrog/kagent-agy-bridge/image.yaml?branch=main&label=build)](https://github.com/antfrog/kagent-agy-bridge/actions/workflows/image.yaml)
+[![Lint](https://img.shields.io/github/actions/workflow/status/antfrog/kagent-agy-bridge/lint.yaml?branch=main&label=lint)](https://github.com/antfrog/kagent-agy-bridge/actions/workflows/lint.yaml)
+[![GHCR](https://ghcr-badge.egpl.dev/antfrog/kagent-agy-bridge/latest_tag?label=ghcr&color=%23007ec6)](https://github.com/antfrog/kagent-agy-bridge/pkgs/container/kagent-agy-bridge)
+[![Go Version](https://img.shields.io/github/go-mod/go-version/antfrog/kagent-agy-bridge)](go.mod)
+[![License](https://img.shields.io/github/license/antfrog/kagent-agy-bridge)](LICENSE)
+
 [English](README.md) | [한국어](README.ko.md) | 日本語
 
 [kagent](https://kagent.dev/) の BYO（Bring Your Own）エージェントとして [Antigravity CLI (`agy`)](https://antigravity.google/docs/install/?tab=cli) を利用するためのブリッジです。
@@ -103,7 +109,7 @@ docker run --rm --entrypoint /usr/local/bin/install-agy agy-bridge:local
 
 ### CI とイメージ公開
 
-- **Pull Request** では、`linux/amd64` イメージのビルド、Go テスト、CLI インストーラーの動作確認が自動実行されます。
+- **Pull Request および `main` へのプッシュ**では、`linux/amd64` イメージのビルド、Go テスト、CLI インストーラーの動作確認、リントチェック（`gofmt`, `go vet`, `shellcheck`）が自動実行されます。
 - **リリース**は `main` ブランチのコミットに `vMAJOR.MINOR.PATCH` タグをプッシュすることで実行されます。GitHub Actions がリポジトリの `GITHUB_TOKEN` を使って `ghcr.io/antfrog/kagent-agy-bridge` にイメージを公開します。
 - **メンテナー向けチェックリスト**:
   - `v*` タグの作成・更新権限はメンテナーのみに制限してください。
