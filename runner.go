@@ -19,12 +19,41 @@ import (
 var errLoginRequired = errors.New("Antigravity Google login required")
 
 type acpError struct {
-	method string
-	code   int
+	method  string
+	code    int
+	message string
 }
 
 func (e acpError) Error() string {
 	return fmt.Sprintf("ACP %s failed (%d)", e.method, e.code)
+}
+
+func shouldTrySessionLoad(err error) bool {
+	var rpcErr acpError
+	if !errors.As(err, &rpcErr) {
+		return false
+	}
+	return strings.Contains(strings.ToLower(rpcErr.message), "session/load")
+}
+
+func isSessionMissing(err error) bool {
+	var rpcErr acpError
+	if !errors.As(err, &rpcErr) {
+		return false
+	}
+	if rpcErr.code == -32002 {
+		return true
+	}
+	if rpcErr.code == -32603 {
+		return false
+	}
+	msg := strings.ToLower(rpcErr.message)
+	for _, phrase := range []string{"not found", "expired", "no such session", "unknown session", "invalid session"} {
+		if strings.Contains(msg, phrase) {
+			return true
+		}
+	}
+	return false
 }
 
 type acpMessage struct {
@@ -84,7 +113,7 @@ func (c *acpClient) call(method string, params, result any, onUpdate func(json.R
 			if message.Error.Code == -32000 && strings.Contains(strings.ToLower(message.Error.Message), "authentication required") {
 				return errLoginRequired
 			}
-			return acpError{method: method, code: message.Error.Code}
+			return acpError{method: method, code: message.Error.Code, message: message.Error.Message}
 		}
 		if result == nil {
 			return nil
@@ -143,11 +172,15 @@ func promptACP(client *acpClient, dir string, request turn) (answer, error) {
 	if sessionID != "" {
 		resumeParams := map[string]any{"cwd": dir, "mcpServers": []any{}, "sessionId": sessionID}
 		if err := client.call("session/resume", resumeParams, nil, nil); err != nil {
-			var rpcErr acpError
-			if !errors.As(err, &rpcErr) {
-				return answer{}, err
+			if shouldTrySessionLoad(err) {
+				err = client.call("session/load", resumeParams, nil, nil)
 			}
-			sessionID = ""
+			if err != nil {
+				if !isSessionMissing(err) {
+					return answer{}, err
+				}
+				sessionID = ""
+			}
 		}
 	}
 	if sessionID == "" {

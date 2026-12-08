@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
@@ -47,32 +49,137 @@ func TestResumeACPConversation(t *testing.T) {
 }
 
 func TestResumeFailureFallsBackToNewSession(t *testing.T) {
-	replies := strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}
-{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"session not found"}}
+	for _, tc := range []struct {
+		name  string
+		error string
+	}{
+		{name: "resource not found", error: `{"code":-32002,"message":"Session not found: expired"}`},
+		{name: "session expired", error: `{"code":-32000,"message":"session expired"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			replies := strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}
+{"jsonrpc":"2.0","id":2,"error":` + tc.error + `}
 {"jsonrpc":"2.0","id":3,"result":{"sessionId":"fresh"}}
 {"jsonrpc":"2.0","id":4,"result":{}}
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fresh","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"recovered"}}}}
 {"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}
 `)
+			var writes bytes.Buffer
+			client := acpClient{input: json.NewEncoder(&writes), output: bufio.NewScanner(replies)}
+			reply, err := promptACP(&client, "/tmp/workspace", turn{SessionID: "expired", Prompt: "hello"})
+			if err != nil || reply != (answer{SessionID: "fresh", Text: "recovered"}) {
+				t.Fatalf("unexpected reply: %v, %v", reply, err)
+			}
+			calls := bufio.NewScanner(&writes)
+			for _, method := range []string{"initialize", "session/resume", "session/new", "session/set_mode", "session/prompt"} {
+				var message acpMessage
+				if !calls.Scan() || json.Unmarshal(calls.Bytes(), &message) != nil || message.Method != method {
+					t.Fatalf("expected ACP method %s", method)
+				}
+				if method == "session/new" && bytes.Contains(message.Params, []byte("sessionId")) {
+					t.Fatalf("session/new should not include sessionId: %s", message.Params)
+				}
+				if (method == "session/set_mode" || method == "session/prompt") && !bytes.Contains(message.Params, []byte(`"sessionId":"fresh"`)) {
+					t.Fatalf("%s did not use new session ID: %s", method, message.Params)
+				}
+			}
+		})
+	}
+}
+
+func TestResumeInternalErrorDoesNotFallback(t *testing.T) {
+	replies := strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}
+{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"internal error"}}
+`)
 	var writes bytes.Buffer
 	client := acpClient{input: json.NewEncoder(&writes), output: bufio.NewScanner(replies)}
-	reply, err := promptACP(&client, "/tmp/workspace", turn{SessionID: "expired", Prompt: "hello"})
-	if err != nil || reply != (answer{SessionID: "fresh", Text: "recovered"}) {
-		t.Fatalf("unexpected reply: %v, %v", reply, err)
+	_, err := promptACP(&client, "/tmp/workspace", turn{SessionID: "existing", Prompt: "hello"})
+	if err == nil {
+		t.Fatal("expected error on internal resume failure")
 	}
 	calls := bufio.NewScanner(&writes)
-	for _, method := range []string{"initialize", "session/resume", "session/new", "session/set_mode", "session/prompt"} {
+	for _, method := range []string{"initialize", "session/resume"} {
 		var message acpMessage
 		if !calls.Scan() || json.Unmarshal(calls.Bytes(), &message) != nil || message.Method != method {
 			t.Fatalf("expected ACP method %s", method)
 		}
-		if method == "session/new" && bytes.Contains(message.Params, []byte("sessionId")) {
-			t.Fatalf("session/new should not include sessionId: %s", message.Params)
-		}
-		if (method == "session/set_mode" || method == "session/prompt") && !bytes.Contains(message.Params, []byte(`"sessionId":"fresh"`)) {
-			t.Fatalf("%s did not use new session ID: %s", method, message.Params)
-		}
 	}
+	if calls.Scan() {
+		t.Fatalf("unexpected extra ACP call: %s", calls.Text())
+	}
+}
+
+func TestResumeReadFailureUsesSessionLoad(t *testing.T) {
+	t.Run("not found falls back to new", func(t *testing.T) {
+		replies := strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}
+{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Failed to read session expired; retry, or load it with session/load"}}
+{"jsonrpc":"2.0","id":3,"error":{"code":-32002,"message":"Session not found: expired"}}
+{"jsonrpc":"2.0","id":4,"result":{"sessionId":"fresh"}}
+{"jsonrpc":"2.0","id":5,"result":{}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fresh","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"recovered"}}}}
+{"jsonrpc":"2.0","id":6,"result":{"stopReason":"end_turn"}}
+`)
+		var writes bytes.Buffer
+		client := acpClient{input: json.NewEncoder(&writes), output: bufio.NewScanner(replies)}
+		reply, err := promptACP(&client, "/tmp/workspace", turn{SessionID: "expired", Prompt: "hello"})
+		if err != nil || reply != (answer{SessionID: "fresh", Text: "recovered"}) {
+			t.Fatalf("unexpected reply: %v, %v", reply, err)
+		}
+		calls := bufio.NewScanner(&writes)
+		for _, method := range []string{"initialize", "session/resume", "session/load", "session/new", "session/set_mode", "session/prompt"} {
+			var message acpMessage
+			if !calls.Scan() || json.Unmarshal(calls.Bytes(), &message) != nil || message.Method != method {
+				t.Fatalf("expected ACP method %s", method)
+			}
+		}
+	})
+
+	t.Run("loaded preserves existing session", func(t *testing.T) {
+		replies := strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}
+{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Failed to read session existing; retry, or load it with session/load"}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"existing","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"history"}}}}
+{"jsonrpc":"2.0","id":3,"result":{}}
+{"jsonrpc":"2.0","id":4,"result":{}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"existing","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"continued"}}}}
+{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}
+`)
+		var writes bytes.Buffer
+		client := acpClient{input: json.NewEncoder(&writes), output: bufio.NewScanner(replies)}
+		reply, err := promptACP(&client, "/tmp/workspace", turn{SessionID: "existing", Prompt: "hello"})
+		if err != nil || reply != (answer{SessionID: "existing", Text: "continued"}) {
+			t.Fatalf("unexpected reply: %v, %v", reply, err)
+		}
+		calls := bufio.NewScanner(&writes)
+		for _, method := range []string{"initialize", "session/resume", "session/load", "session/set_mode", "session/prompt"} {
+			var message acpMessage
+			if !calls.Scan() || json.Unmarshal(calls.Bytes(), &message) != nil || message.Method != method {
+				t.Fatalf("expected ACP method %s", method)
+			}
+		}
+	})
+
+	t.Run("load internal error does not fallback", func(t *testing.T) {
+		replies := strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}
+{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Failed to read session existing; retry, or load it with session/load"}}
+{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"internal error"}}
+`)
+		var writes bytes.Buffer
+		client := acpClient{input: json.NewEncoder(&writes), output: bufio.NewScanner(replies)}
+		_, err := promptACP(&client, "/tmp/workspace", turn{SessionID: "existing", Prompt: "hello"})
+		if err == nil {
+			t.Fatal("expected error when session/load fails internally")
+		}
+		calls := bufio.NewScanner(&writes)
+		for _, method := range []string{"initialize", "session/resume", "session/load"} {
+			var message acpMessage
+			if !calls.Scan() || json.Unmarshal(calls.Bytes(), &message) != nil || message.Method != method {
+				t.Fatalf("expected ACP method %s", method)
+			}
+		}
+		if calls.Scan() {
+			t.Fatalf("unexpected extra ACP call: %s", calls.Text())
+		}
+	})
 }
 
 func TestResumeLoginRequiredDoesNotFallback(t *testing.T) {
@@ -264,5 +371,118 @@ func TestActorOverwritesReplacedSessionID(t *testing.T) {
 	stored, err := os.ReadFile(filepath.Join(stateDir, "sessions", contextHash("ctx-1")))
 	if err != nil || string(stored) != "session-2" {
 		t.Fatalf("stored session = %q, err = %v", string(stored), err)
+	}
+}
+
+func TestActorSerializesTurnsPerContext(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	turn1Entered := make(chan struct{})
+	releaseTurn1 := make(chan struct{})
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input turn
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		callIndex := len(seen)
+		seen = append(seen, input.SessionID)
+		mu.Unlock()
+
+		sessionID := input.SessionID
+		if sessionID == "" {
+			sessionID = "session-1"
+		}
+		if callIndex == 0 {
+			close(turn1Entered)
+			<-releaseTurn1
+		}
+		_ = json.NewEncoder(w).Encode(answer{SessionID: sessionID, Text: "ok"})
+	}))
+	defer server.Close()
+
+	stateDir := t.TempDir()
+	executor := &actorExecutor{endpoint: server.URL, client: server.Client(), stateDir: stateDir}
+	newReq := func(msg string) *a2asrv.ExecutorContext {
+		return &a2asrv.ExecutorContext{
+			ContextID: "ctx-1",
+			Message:   a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(msg)),
+		}
+	}
+
+	errCh := make(chan error, 2)
+	go func() {
+		_, err := executor.prompt(context.Background(), newReq("turn 1"))
+		errCh <- err
+	}()
+	<-turn1Entered
+
+	go func() {
+		_, err := executor.prompt(context.Background(), newReq("turn 2"))
+		errCh <- err
+	}()
+
+	key := contextHash("ctx-1")
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		executor.locks.mu.Lock()
+		entry := executor.locks.locks[key]
+		refs := 0
+		if entry != nil {
+			refs = entry.refs
+		}
+		executor.locks.mu.Unlock()
+		if refs == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for second turn to queue on context lock")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// Verify canceled context does not hang behind the held lock.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := executor.prompt(canceledCtx, newReq("canceled")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	mu.Lock()
+	if len(seen) != 1 {
+		mu.Unlock()
+		t.Fatalf("expected only first turn to reach runner while in flight, got %d", len(seen))
+	}
+	mu.Unlock()
+
+	close(releaseTurn1)
+	for range 2 {
+		if err := <-errCh; err != nil {
+			t.Fatalf("prompt error = %v", err)
+		}
+	}
+
+	if _, err := executor.prompt(context.Background(), newReq("turn 3")); err != nil {
+		t.Fatalf("turn 3 error = %v", err)
+	}
+
+	want := []string{"", "session-1", "session-1"}
+	if len(seen) != len(want) {
+		t.Fatalf("got %d turns, want %d", len(seen), len(want))
+	}
+	for i, w := range want {
+		if seen[i] != w {
+			t.Fatalf("turn %d: sent SessionID = %q, want %q", i, seen[i], w)
+		}
+	}
+
+	executor.locks.mu.Lock()
+	remaining := len(executor.locks.locks)
+	executor.locks.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected all context locks cleaned up, %d remaining", remaining)
 	}
 }

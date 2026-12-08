@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -23,14 +24,62 @@ import (
 	"github.com/kagent-dev/kagent/go/pkg/logging"
 )
 
+type contextLock struct {
+	sem  chan struct{}
+	refs int
+}
+
+type contextLocker struct {
+	mu    sync.Mutex
+	locks map[string]*contextLock
+}
+
+func (l *contextLocker) lock(ctx context.Context, key string) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	if l.locks == nil {
+		l.locks = make(map[string]*contextLock)
+	}
+	entry := l.locks[key]
+	if entry == nil {
+		entry = &contextLock{sem: make(chan struct{}, 1)}
+		l.locks[key] = entry
+	}
+	entry.refs++
+	l.mu.Unlock()
+
+	releaseRef := func() {
+		l.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(l.locks, key)
+		}
+		l.mu.Unlock()
+	}
+
+	select {
+	case entry.sem <- struct{}{}:
+		return func() {
+			<-entry.sem
+			releaseRef()
+		}, nil
+	case <-ctx.Done():
+		releaseRef()
+		return nil, ctx.Err()
+	}
+}
+
 type actorExecutor struct {
 	endpoint     string
 	client       *http.Client
 	stateDir     string
 	instructions string
+	locks        contextLocker
 }
 
-func (e actorExecutor) Execute(ctx context.Context, request *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
+func (e *actorExecutor) Execute(ctx context.Context, request *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
 	return func(yield func(a2a.Event, error) bool) {
 		if !yield(a2a.NewSubmittedTask(request, request.Message), nil) {
 			return
@@ -47,13 +96,13 @@ func (e actorExecutor) Execute(ctx context.Context, request *a2asrv.ExecutorCont
 	}
 }
 
-func (actorExecutor) Cancel(_ context.Context, request *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
+func (*actorExecutor) Cancel(_ context.Context, request *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
 	return func(yield func(a2a.Event, error) bool) {
 		yield(a2a.NewStatusUpdateEvent(request, a2a.TaskStateCanceled, nil), nil)
 	}
 }
 
-func (e actorExecutor) prompt(ctx context.Context, request *a2asrv.ExecutorContext) (string, error) {
+func (e *actorExecutor) prompt(ctx context.Context, request *a2asrv.ExecutorContext) (string, error) {
 	var parts []string
 	for _, part := range request.Message.Parts {
 		if _, ok := part.Content.(a2a.Text); !ok {
@@ -71,8 +120,15 @@ func (e actorExecutor) prompt(ctx context.Context, request *a2asrv.ExecutorConte
 			return "", errors.New("Agent instructions and message must fit within 16 KiB")
 		}
 	}
+	contextKey := contextHash(request.ContextID)
+	unlock, err := e.locks.lock(ctx, contextKey)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+
 	sessionsDir := filepath.Join(e.stateDir, "sessions")
-	stateFile := filepath.Join(sessionsDir, contextHash(request.ContextID))
+	stateFile := filepath.Join(sessionsDir, contextKey)
 	previousBytes, err := os.ReadFile(stateFile)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", errors.New("Could not read the Antigravity session")
@@ -152,7 +208,7 @@ func serveActor() error {
 	if err != nil {
 		return err
 	}
-	executor := actorExecutor{
+	executor := &actorExecutor{
 		endpoint:     endpoint,
 		stateDir:     "/data",
 		instructions: strings.TrimSpace(compiled.GetAgent().GetInstruction()),
