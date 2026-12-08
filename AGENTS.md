@@ -24,7 +24,7 @@ Always do all work inside a dedicated git worktree under `.worktrees/` (already 
 ## Repository Overview
 
 - `main.go` — CLI entrypoint (`agy-bridge actor|runner`) and shared request/response types & limits.
-- `actor.go` — kagent BYO A2A actor server; manages `/data/agy-session-id` and calls the runner at `AGY_RUNNER_URL`.
+- `actor.go` — kagent BYO A2A actor server; manages `/data/sessions/<sha256(ContextID)>` and calls the runner at `AGY_RUNNER_URL`.
 - `runner.go` — Private HTTP runner (`:8080`, `GET /readyz`, `POST /v1/turn`); authenticates via `AGY_BRIDGE_TOKEN` and runs `/opt/agy/agy acp` over stdin/stdout.
 - `bridge_test.go` — Go unit tests for ACP session handling and runner token validation.
 - `Dockerfile` — Multi-stage `linux/amd64` image (`golang` build + `alpine` runtime as UID/GID `1000:1000`).

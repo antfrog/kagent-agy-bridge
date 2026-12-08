@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -18,6 +17,15 @@ import (
 )
 
 var errLoginRequired = errors.New("Antigravity Google login required")
+
+type acpError struct {
+	method string
+	code   int
+}
+
+func (e acpError) Error() string {
+	return fmt.Sprintf("ACP %s failed (%d)", e.method, e.code)
+}
 
 type acpMessage struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -76,7 +84,7 @@ func (c *acpClient) call(method string, params, result any, onUpdate func(json.R
 			if message.Error.Code == -32000 && strings.Contains(strings.ToLower(message.Error.Message), "authentication required") {
 				return errLoginRequired
 			}
-			return fmt.Errorf("ACP %s failed (%d)", method, message.Error.Code)
+			return acpError{method: method, code: message.Error.Code}
 		}
 		if result == nil {
 			return nil
@@ -90,7 +98,7 @@ func (c *acpClient) call(method string, params, result any, onUpdate func(json.R
 }
 
 func runTurn(ctx context.Context, request turn) (answer, error) {
-	dir := filepath.Join("/tmp/agy-workspaces", fmt.Sprintf("%x", sha256.Sum256([]byte(request.ContextID))))
+	dir := filepath.Join("/tmp/agy-workspaces", contextHash(request.ContextID))
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return answer{}, err
 	}
@@ -131,21 +139,26 @@ func promptACP(client *acpClient, dir string, request turn) (answer, error) {
 		return answer{}, errors.New("unsupported ACP protocol version")
 	}
 
-	params := map[string]any{"cwd": dir, "mcpServers": []any{}}
 	sessionID := request.SessionID
+	if sessionID != "" {
+		resumeParams := map[string]any{"cwd": dir, "mcpServers": []any{}, "sessionId": sessionID}
+		if err := client.call("session/resume", resumeParams, nil, nil); err != nil {
+			var rpcErr acpError
+			if !errors.As(err, &rpcErr) {
+				return answer{}, err
+			}
+			sessionID = ""
+		}
+	}
 	if sessionID == "" {
 		var session struct {
 			SessionID string `json:"sessionId"`
 		}
-		if err := client.call("session/new", params, &session, nil); err != nil {
+		newParams := map[string]any{"cwd": dir, "mcpServers": []any{}}
+		if err := client.call("session/new", newParams, &session, nil); err != nil {
 			return answer{}, err
 		}
 		sessionID = session.SessionID
-	} else {
-		params["sessionId"] = sessionID
-		if err := client.call("session/resume", params, nil, nil); err != nil {
-			return answer{}, err
-		}
 	}
 	if sessionID == "" {
 		return answer{}, errors.New("ACP returned an empty session ID")
@@ -159,11 +172,11 @@ func promptACP(client *acpClient, dir string, request turn) (answer, error) {
 	var stopped struct {
 		Reason string `json:"stopReason"`
 	}
-	params = map[string]any{
+	promptParams := map[string]any{
 		"sessionId": sessionID,
 		"prompt":    []map[string]string{{"type": "text", "text": request.Prompt}},
 	}
-	err := client.call("session/prompt", params, &stopped, func(raw json.RawMessage) {
+	err := client.call("session/prompt", promptParams, &stopped, func(raw json.RawMessage) {
 		var event struct {
 			SessionID string `json:"sessionId"`
 			Update    struct {

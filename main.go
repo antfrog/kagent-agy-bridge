@@ -1,10 +1,16 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"log"
 	"os"
 	"time"
 )
+
+func contextHash(contextID string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(contextID)))
+}
 
 const (
 	maxPromptBytes = 16 << 10

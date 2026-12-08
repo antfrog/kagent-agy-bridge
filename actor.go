@@ -71,13 +71,15 @@ func (e actorExecutor) prompt(ctx context.Context, request *a2asrv.ExecutorConte
 			return "", errors.New("Agent instructions and message must fit within 16 KiB")
 		}
 	}
-	stateFile := filepath.Join(e.stateDir, "agy-session-id")
-	previous, err := os.ReadFile(stateFile)
+	sessionsDir := filepath.Join(e.stateDir, "sessions")
+	stateFile := filepath.Join(sessionsDir, contextHash(request.ContextID))
+	previousBytes, err := os.ReadFile(stateFile)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", errors.New("Could not read the Antigravity session")
 	}
+	previous := strings.TrimSpace(string(previousBytes))
 
-	payload, err := json.Marshal(turn{ContextID: request.ContextID, SessionID: string(previous), Prompt: prompt})
+	payload, err := json.Marshal(turn{ContextID: request.ContextID, SessionID: previous, Prompt: prompt})
 	if err != nil {
 		return "", err
 	}
@@ -107,12 +109,26 @@ func (e actorExecutor) prompt(ctx context.Context, request *a2asrv.ExecutorConte
 		response.SessionID == "" || len(response.SessionID) > 128 || len(response.Text) > maxReplyBytes {
 		return "", errors.New("Invalid Antigravity reply")
 	}
-	if len(previous) == 0 {
-		staged := stateFile + ".tmp"
-		if err := os.WriteFile(staged, []byte(response.SessionID), 0600); err != nil {
+	if response.SessionID != previous {
+		if err := os.MkdirAll(sessionsDir, 0700); err != nil {
 			return "", errors.New("Could not store the Antigravity session")
 		}
-		if err := os.Rename(staged, stateFile); err != nil {
+		staged, err := os.CreateTemp(sessionsDir, filepath.Base(stateFile)+".tmp-*")
+		if err != nil {
+			return "", errors.New("Could not store the Antigravity session")
+		}
+		stagedPath := staged.Name()
+		if _, err := staged.WriteString(response.SessionID); err != nil {
+			_ = staged.Close()
+			_ = os.Remove(stagedPath)
+			return "", errors.New("Could not store the Antigravity session")
+		}
+		if err := staged.Close(); err != nil {
+			_ = os.Remove(stagedPath)
+			return "", errors.New("Could not store the Antigravity session")
+		}
+		if err := os.Rename(stagedPath, stateFile); err != nil {
+			_ = os.Remove(stagedPath)
 			return "", errors.New("Could not store the Antigravity session")
 		}
 	}
