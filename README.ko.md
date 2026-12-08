@@ -70,7 +70,7 @@ kagent BYO 에이전트에서 동일한 이미지를 `actor` 인자와 함께 �
 
 - **Runner URL**: `AGY_RUNNER_URL`에 Runner의 HTTP 오리진을 설정하세요(예: `http://agy-runner.default.svc.cluster.local:8080`).
 - **Egress 정책**: Agent Substrate의 egress 정책을 구성하여, 해당 오리진으로 나가는 요청의 플레이스홀더 `Authorization` Bearer 헤더를 Runner의 `AGY_BRIDGE_TOKEN` Secret으로 치환하도록 설정하세요.
-- **지침**. AgentTemplate에 `systemPrompt`를 설정하면 Actor가 각 ACP 턴의 메시지 앞에 해당 지침을 붙입니다. 지침과 메시지를 합해 최대 16 KiB입니다.
+- **지침**: AgentTemplate에 `systemPrompt`를 설정하면 Actor가 각 대화의 첫 턴 메시지 앞에 해당 지침을 붙입니다(첫 턴에서는 지침과 메시지를 합해 최대 16 KiB).
 - **마운트 경로**: Actor는 `/config`에서 kagent 부트스트랩 설정을 읽고, 컨텍스트별 Antigravity 세션 ID를 `/data/sessions`에 저장합니다. 기존 `/data/agy-session-id`를 사용하던 버전에서 업그레이드하면 기존 대화도 다음 턴부터 새 Antigravity 세션으로 시작합니다.
 
 ### 설정 요약

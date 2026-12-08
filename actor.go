@@ -114,12 +114,6 @@ func (e *actorExecutor) prompt(ctx context.Context, request *a2asrv.ExecutorCont
 	if strings.TrimSpace(prompt) == "" || len(prompt) > maxPromptBytes {
 		return "", errors.New("Provide a text message of at most 16 KiB")
 	}
-	if e.instructions != "" {
-		prompt = "Agent instructions:\n" + e.instructions + "\n\nUser message:\n" + prompt
-		if len(prompt) > maxPromptBytes {
-			return "", errors.New("Agent instructions and message must fit within 16 KiB")
-		}
-	}
 	contextKey := contextHash(request.ContextID)
 	unlock, err := e.locks.lock(ctx, contextKey)
 	if err != nil {
@@ -134,6 +128,12 @@ func (e *actorExecutor) prompt(ctx context.Context, request *a2asrv.ExecutorCont
 		return "", errors.New("Could not read the Antigravity session")
 	}
 	previous := strings.TrimSpace(string(previousBytes))
+	if previous == "" && e.instructions != "" {
+		prompt = "Agent instructions:\n" + e.instructions + "\n\nUser message:\n" + prompt
+		if len(prompt) > maxPromptBytes {
+			return "", errors.New("Agent instructions and message must fit within 16 KiB")
+		}
+	}
 
 	payload, err := json.Marshal(turn{ContextID: request.ContextID, SessionID: previous, Prompt: prompt})
 	if err != nil {

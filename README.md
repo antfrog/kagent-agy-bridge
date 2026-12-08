@@ -70,7 +70,7 @@ Configure your kagent BYO agent to use the same image with the `actor` argument:
 
 - **Runner URL**: Set `AGY_RUNNER_URL` to the Runner's HTTP origin (for example, `http://agy-runner.default.svc.cluster.local:8080`).
 - **Egress policy**: Configure the Agent Substrate egress policy to replace the Actor's placeholder `Authorization` bearer header with the Runner's `AGY_BRIDGE_TOKEN` Secret for that origin.
-- **Instructions**. When the AgentTemplate sets `systemPrompt`, the Actor prepends its text to each ACP turn. Instructions and the message share the 16 KiB limit.
+- **Instructions**: When the AgentTemplate sets `systemPrompt`, the Actor prepends it to the first turn of each conversation (sharing the 16 KiB limit on that turn).
 - **Paths**: The Actor reads kagent's bootstrap configuration from `/config` and stores per-context Antigravity session IDs under `/data/sessions`. When upgrading from a version that used `/data/agy-session-id`, existing conversations start a new Antigravity session on their next turn.
 
 ### Configuration Summary
