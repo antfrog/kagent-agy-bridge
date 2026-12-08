@@ -8,15 +8,82 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
+const maxStderrBytes = 8 << 10
+
 var errLoginRequired = errors.New("Antigravity Google login required")
+
+type tailBuffer struct {
+	mu        sync.Mutex
+	buf       []byte
+	pos       int
+	full      bool
+	truncated bool
+}
+
+func newTailBuffer(limit int) *tailBuffer {
+	return &tailBuffer{buf: make([]byte, limit)}
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := len(p)
+	limit := len(b.buf)
+	if n == 0 || limit == 0 {
+		return n, nil
+	}
+	if n >= limit {
+		if b.full || b.pos > 0 || n > limit {
+			b.truncated = true
+		}
+		copy(b.buf, p[n-limit:])
+		b.pos = 0
+		b.full = true
+		return n, nil
+	}
+	if b.full || b.pos+n > limit {
+		b.truncated = true
+	}
+	first := min(n, limit-b.pos)
+	copy(b.buf[b.pos:], p[:first])
+	if first < n {
+		copy(b.buf, p[first:])
+	}
+	b.pos = (b.pos + n) % limit
+	if b.pos == 0 || first < n {
+		b.full = true
+	}
+	return n, nil
+}
+
+func (b *tailBuffer) Snapshot() (string, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []byte
+	if !b.full {
+		out = append([]byte(nil), b.buf[:b.pos]...)
+	} else {
+		out = make([]byte, len(b.buf))
+		n := copy(out, b.buf[b.pos:])
+		copy(out[n:], b.buf[:b.pos])
+	}
+	if b.truncated {
+		for len(out) > 0 && (out[0]&0xc0) == 0x80 {
+			out = out[1:]
+		}
+	}
+	return string(out), b.truncated
+}
 
 type acpError struct {
 	method  string
@@ -126,15 +193,66 @@ func (c *acpClient) call(method string, params, result any, onUpdate func(json.R
 	return io.ErrUnexpectedEOF
 }
 
+type acpCommandSpec struct {
+	workspaceRoot string
+	bin           string
+	args          []string
+	env           []string
+	logf          func(string, ...any)
+}
+
+func logTurnFailure(logf func(string, ...any), contextKey string, err error, stderr *tailBuffer) {
+	if logf == nil {
+		return
+	}
+	reason := err.Error()
+	var rpcErr acpError
+	if errors.As(err, &rpcErr) && strings.TrimSpace(rpcErr.message) != "" {
+		reason += ": " + strings.TrimSpace(rpcErr.message)
+	}
+	shortContext := contextKey
+	if len(shortContext) > 12 {
+		shortContext = shortContext[:12]
+	}
+	tail, truncated := stderr.Snapshot()
+	tail = strings.TrimSpace(tail)
+	switch {
+	case tail == "":
+		logf("agy turn failed (context=%s): %s", shortContext, reason)
+	case truncated:
+		logf("agy turn failed (context=%s): %s; stderr (truncated): %s", shortContext, reason, tail)
+	default:
+		logf("agy turn failed (context=%s): %s; stderr: %s", shortContext, reason, tail)
+	}
+}
+
 func runTurn(ctx context.Context, request turn) (answer, error) {
-	dir := filepath.Join("/tmp/agy-workspaces", contextHash(request.ContextID))
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	return runCommandTurn(ctx, request, acpCommandSpec{
+		workspaceRoot: "/tmp/agy-workspaces",
+		bin:           "/opt/agy/agy",
+		args:          []string{"acp"},
+		env:           []string{"HOME=/home/agy", "PATH=/opt/agy:/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"},
+		logf:          log.Printf,
+	})
+}
+
+func runCommandTurn(ctx context.Context, request turn, spec acpCommandSpec) (reply answer, err error) {
+	contextKey := contextHash(request.ContextID)
+	stderr := newTailBuffer(maxStderrBytes)
+	defer func() {
+		if err != nil {
+			logTurnFailure(spec.logf, contextKey, err, stderr)
+		}
+	}()
+
+	dir := filepath.Join(spec.workspaceRoot, contextKey)
+	if err = os.MkdirAll(dir, 0700); err != nil {
 		return answer{}, err
 	}
-	command := exec.CommandContext(ctx, "/opt/agy/agy", "acp")
+	command := exec.CommandContext(ctx, spec.bin, spec.args...)
 	command.Dir = dir
-	command.Env = []string{"HOME=/home/agy", "PATH=/opt/agy:/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"}
-	command.Stderr = io.Discard
+	command.Env = spec.env
+	command.Stderr = stderr
 	stdin, err := command.StdinPipe()
 	if err != nil {
 		return answer{}, err
@@ -143,7 +261,7 @@ func runTurn(ctx context.Context, request turn) (answer, error) {
 	if err != nil {
 		return answer{}, err
 	}
-	if err := command.Start(); err != nil {
+	if err = command.Start(); err != nil {
 		return answer{}, err
 	}
 	defer func() {

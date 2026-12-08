@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
@@ -547,4 +549,177 @@ func TestActorTrimsTrailingSlashInRequestPath(t *testing.T) {
 	if gotPath != "/v1/turn" {
 		t.Fatalf("request path = %q, want /v1/turn", gotPath)
 	}
+}
+
+func TestTailBuffer(t *testing.T) {
+	t.Run("exact fit is not truncated", func(t *testing.T) {
+		buf := newTailBuffer(8)
+		_, _ = buf.Write([]byte("1234"))
+		_, _ = buf.Write([]byte("5678"))
+		got, truncated := buf.Snapshot()
+		if got != "12345678" || truncated {
+			t.Fatalf("Snapshot() = (%q, %v), want (\"12345678\", false)", got, truncated)
+		}
+	})
+
+	t.Run("wraps and keeps tail", func(t *testing.T) {
+		buf := newTailBuffer(8)
+		for _, chunk := range []string{"12345", "67890", "abc"} {
+			n, err := buf.Write([]byte(chunk))
+			if err != nil || n != len(chunk) {
+				t.Fatalf("Write(%q) = (%d, %v)", chunk, n, err)
+			}
+		}
+		got, truncated := buf.Snapshot()
+		if got != "67890abc" || !truncated {
+			t.Fatalf("Snapshot() = (%q, %v), want (\"67890abc\", true)", got, truncated)
+		}
+	})
+
+	t.Run("single write larger than limit", func(t *testing.T) {
+		buf := newTailBuffer(8)
+		n, err := buf.Write([]byte("abcdefghijkl"))
+		if err != nil || n != 12 {
+			t.Fatalf("Write() = (%d, %v)", n, err)
+		}
+		got, truncated := buf.Snapshot()
+		if got != "efghijkl" || !truncated {
+			t.Fatalf("Snapshot() = (%q, %v), want (\"efghijkl\", true)", got, truncated)
+		}
+	})
+
+	t.Run("trims partial leading utf8 rune on truncation", func(t *testing.T) {
+		buf := newTailBuffer(7)
+		_, _ = buf.Write([]byte("가나다라"))
+		got, truncated := buf.Snapshot()
+		if !truncated || !utf8.ValidString(got) || got != "다라" {
+			t.Fatalf("Snapshot() = (%q, %v), want valid UTF-8 \"다라\" and truncated=true", got, truncated)
+		}
+	})
+}
+
+func TestHelperACPProcess(t *testing.T) {
+	mode := os.Getenv("AGY_TEST_HELPER_MODE")
+	if mode == "" {
+		return
+	}
+	switch mode {
+	case "crash":
+		_, _ = fmt.Fprintln(os.Stderr, "fatal: credential store unavailable")
+		os.Exit(1)
+	case "noisy-crash":
+		_, _ = fmt.Fprint(os.Stderr, "OLD_MARKER\n")
+		_, _ = fmt.Fprint(os.Stderr, strings.Repeat("x", maxStderrBytes*2))
+		_, _ = fmt.Fprint(os.Stderr, "\nTAIL_MARKER\n")
+		os.Exit(1)
+	case "success-with-stderr":
+		_, _ = fmt.Fprintln(os.Stderr, "debug: noisy startup warning")
+		scanner := bufio.NewScanner(os.Stdin)
+		enc := json.NewEncoder(os.Stdout)
+		for scanner.Scan() {
+			var msg acpMessage
+			if err := json.Unmarshal(scanner.Bytes(), &msg); err != nil {
+				os.Exit(2)
+			}
+			switch msg.Method {
+			case "initialize":
+				_ = enc.Encode(acpMessage{JSONRPC: "2.0", ID: msg.ID, Result: json.RawMessage(`{"protocolVersion":1}`)})
+			case "session/new":
+				_ = enc.Encode(acpMessage{JSONRPC: "2.0", ID: msg.ID, Result: json.RawMessage(`{"sessionId":"s1"}`)})
+			case "session/set_mode":
+				_ = enc.Encode(acpMessage{JSONRPC: "2.0", ID: msg.ID, Result: json.RawMessage(`{}`)})
+			case "session/prompt":
+				_ = enc.Encode(acpMessage{
+					JSONRPC: "2.0",
+					Method:  "session/update",
+					Params:  json.RawMessage(`{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}}`),
+				})
+				_ = enc.Encode(acpMessage{JSONRPC: "2.0", ID: msg.ID, Result: json.RawMessage(`{"stopReason":"end_turn"}`)})
+				os.Exit(0)
+			}
+		}
+		os.Exit(0)
+	}
+}
+
+func TestRunCommandTurnStderrLogging(t *testing.T) {
+	helperSpec := func(t *testing.T, mode string, logs *[]string) acpCommandSpec {
+		t.Helper()
+		return acpCommandSpec{
+			workspaceRoot: t.TempDir(),
+			bin:           os.Args[0],
+			args:          []string{"-test.run=^TestHelperACPProcess$"},
+			env:           append(os.Environ(), "AGY_TEST_HELPER_MODE="+mode),
+			logf: func(format string, args ...any) {
+				*logs = append(*logs, fmt.Sprintf(format, args...))
+			},
+		}
+	}
+
+	t.Run("logs stderr on failure", func(t *testing.T) {
+		var logs []string
+		_, err := runCommandTurn(context.Background(), turn{ContextID: "ctx-1", Prompt: "hi"}, helperSpec(t, "crash", &logs))
+		if err == nil {
+			t.Fatal("expected error from crashing helper")
+		}
+		if len(logs) != 1 || !strings.Contains(logs[0], "fatal: credential store unavailable") {
+			t.Fatalf("unexpected logs: %v", logs)
+		}
+		if strings.Contains(logs[0], "stderr (truncated):") {
+			t.Fatalf("small stderr should not be marked truncated: %s", logs[0])
+		}
+	})
+
+	t.Run("truncates large stderr to tail", func(t *testing.T) {
+		var logs []string
+		_, err := runCommandTurn(context.Background(), turn{ContextID: "ctx-2", Prompt: "hi"}, helperSpec(t, "noisy-crash", &logs))
+		if err == nil {
+			t.Fatal("expected error from noisy crashing helper")
+		}
+		if len(logs) != 1 {
+			t.Fatalf("expected 1 log entry, got %d: %v", len(logs), logs)
+		}
+		if !strings.Contains(logs[0], "stderr (truncated):") || !strings.Contains(logs[0], "TAIL_MARKER") {
+			t.Fatalf("expected truncated tail in log, got len=%d", len(logs[0]))
+		}
+		if strings.Contains(logs[0], "OLD_MARKER") {
+			t.Fatal("expected old stderr bytes to be dropped")
+		}
+		if len(logs[0]) > maxStderrBytes+512 {
+			t.Fatalf("log line too large: %d bytes", len(logs[0]))
+		}
+	})
+
+	t.Run("does not log stderr on success", func(t *testing.T) {
+		var logs []string
+		got, err := runCommandTurn(context.Background(), turn{ContextID: "ctx-3", Prompt: "hi"}, helperSpec(t, "success-with-stderr", &logs))
+		if err != nil || got != (answer{SessionID: "s1", Text: "hello"}) {
+			t.Fatalf("runCommandTurn() = (%v, %v)", got, err)
+		}
+		if len(logs) != 0 {
+			t.Fatalf("expected no logs on success, got %v", logs)
+		}
+	})
+
+	t.Run("http response hides stderr while runner logs it", func(t *testing.T) {
+		var logs []string
+		spec := helperSpec(t, "crash", &logs)
+		handler := runnerHandler("secret-token", func(ctx context.Context, input turn) (answer, error) {
+			return runCommandTurn(ctx, input, spec)
+		})
+		req := httptest.NewRequest(http.MethodPost, "/v1/turn", strings.NewReader(`{"contextId":"ctx-4","prompt":"hi"}`))
+		req.Header.Set("Authorization", "Bearer secret-token")
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, req)
+
+		if recorder.Code != http.StatusBadGateway {
+			t.Fatalf("status = %d, want %d", recorder.Code, http.StatusBadGateway)
+		}
+		if strings.Contains(recorder.Body.String(), "credential store unavailable") {
+			t.Fatalf("stderr leaked in HTTP response: %q", recorder.Body.String())
+		}
+		if len(logs) != 1 || !strings.Contains(logs[0], "fatal: credential store unavailable") {
+			t.Fatalf("expected stderr in runner logs, got %v", logs)
+		}
+	})
 }
