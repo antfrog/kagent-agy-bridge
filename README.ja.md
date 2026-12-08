@@ -70,6 +70,7 @@ kagent の BYO エージェントで、同じイメージを `actor` 引数を�
 
 - **Runner URL**: `AGY_RUNNER_URL` に Runner の HTTP オリジンを**末尾のスラッシュ（`/`）なしで**設定してください（例: `http://agy-runner.default.svc.cluster.local:8080`）。
 - **Egress ポリシー**: Agent Substrate の egress ポリシーを設定し、該当オリジン宛のリクエストに含まれるプレースホルダーの `Authorization` Bearer ヘッダーを、Runner 用の `AGY_BRIDGE_TOKEN` Secret に置き換えるようにしてください。
+- **指示**。AgentTemplate に `systemPrompt` を設定すると、Actor は各 ACP ターンのメッセージの前にその指示を付けます。指示とメッセージの合計は最大 16 KiB です。
 - **マウントパス**: Actor は `/config` から kagent のブートストラップ設定を読み込み、紐づいた Antigravity のセッション ID を `/data` に保存します。
 
 ### 設定一覧

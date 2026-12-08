@@ -24,9 +24,10 @@ import (
 )
 
 type actorExecutor struct {
-	endpoint string
-	client   *http.Client
-	stateDir string
+	endpoint     string
+	client       *http.Client
+	stateDir     string
+	instructions string
 }
 
 func (e actorExecutor) Execute(ctx context.Context, request *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
@@ -63,6 +64,12 @@ func (e actorExecutor) prompt(ctx context.Context, request *a2asrv.ExecutorConte
 	prompt := strings.Join(parts, "\n")
 	if strings.TrimSpace(prompt) == "" || len(prompt) > maxPromptBytes {
 		return "", errors.New("Provide a text message of at most 16 KiB")
+	}
+	if e.instructions != "" {
+		prompt = "Agent instructions:\n" + e.instructions + "\n\nUser message:\n" + prompt
+		if len(prompt) > maxPromptBytes {
+			return "", errors.New("Agent instructions and message must fit within 16 KiB")
+		}
 	}
 	stateFile := filepath.Join(e.stateDir, "agy-session-id")
 	previous, err := os.ReadFile(stateFile)
@@ -130,8 +137,9 @@ func serveActor() error {
 		return err
 	}
 	executor := actorExecutor{
-		endpoint: endpoint,
-		stateDir: "/data",
+		endpoint:     endpoint,
+		stateDir:     "/data",
+		instructions: strings.TrimSpace(compiled.GetAgent().GetInstruction()),
 		client: &http.Client{
 			Timeout:       turnTimeout + 10*time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
