@@ -68,7 +68,7 @@ kubectl exec -it deployment/agy -- env HOME=/home/agy /opt/agy/agy acp --login
 
 kagent の BYO エージェントで、同じイメージを `actor` 引数を指定して実行するよう設定します。
 
-- **Runner URL**: `AGY_RUNNER_URL` に Runner の HTTP オリジンを**末尾のスラッシュ（`/`）なしで**設定してください（例: `http://agy-runner.default.svc.cluster.local:8080`）。
+- **Runner URL**: `AGY_RUNNER_URL` に Runner の HTTP オリジンを設定してください（例: `http://agy-runner.default.svc.cluster.local:8080`）。末尾のスラッシュ（`/`）は自動的に取り除かれます。
 - **Egress ポリシー**: Agent Substrate の egress ポリシーを設定し、該当オリジン宛のリクエストに含まれるプレースホルダーの `Authorization` Bearer ヘッダーを、Runner 用の `AGY_BRIDGE_TOKEN` Secret に置き換えるようにしてください。
 - **指示**。AgentTemplate に `systemPrompt` を設定すると、Actor は各 ACP ターンのメッセージの前にその指示を付けます。指示とメッセージの合計は最大 16 KiB です。
 - **マウントパス**: Actor は `/config` から kagent のブートストラップ設定を読み込み、コンテキストごとの Antigravity セッション ID を `/data/sessions` に保存します。従来の `/data/agy-session-id` を使用していたバージョンからアップグレードした場合、既存の会話も次のターンから新しい Antigravity セッションで開始されます。
@@ -79,7 +79,7 @@ kagent の BYO エージェントで、同じイメージを `actor` 引数を�
 | --- | --- | --- | --- | --- |
 | **Init コンテナ** | `/usr/local/bin/install-agy` | — | `/opt/agy`（書き込み可、Runner と共有） | Google へのアウトバウンド HTTPS |
 | **Runner** | `runner` | `AGY_BRIDGE_TOKEN`（Secret、32 バイト以上） | `/opt/agy`（init と共有）、`/home/agy`（書き込み可）、`/tmp`（書き込み可） | `:8080` で待機（`GET /readyz`, `POST /v1/turn`） |
-| **Actor** | `actor` | `AGY_RUNNER_URL`（末尾 `/` なし） | `/config`（kagent ブートストラップ）、`/data`（セッション状態） | kagent A2A、Substrate 経由で Runner へ送信 |
+| **Actor** | `actor` | `AGY_RUNNER_URL` | `/config`（kagent ブートストラップ）、`/data`（セッション状態） | kagent A2A、Substrate 経由で Runner へ送信 |
 
 ---
 
