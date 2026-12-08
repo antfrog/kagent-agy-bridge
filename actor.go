@@ -139,7 +139,7 @@ func (e *actorExecutor) prompt(ctx context.Context, request *a2asrv.ExecutorCont
 	if err != nil {
 		return "", err
 	}
-	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, e.endpoint+"/v1/turn", bytes.NewReader(payload))
+	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(e.endpoint, "/")+"/v1/turn", bytes.NewReader(payload))
 	if err != nil {
 		return "", errors.New("Invalid Antigravity bridge address")
 	}
@@ -191,10 +191,18 @@ func (e *actorExecutor) prompt(ctx context.Context, request *a2asrv.ExecutorCont
 	return response.Text, nil
 }
 
-func serveActor() error {
-	endpoint := os.Getenv("AGY_RUNNER_URL")
+func runnerEndpoint(raw string) (string, error) {
+	endpoint := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if endpoint == "" {
-		return errors.New("AGY_RUNNER_URL is required")
+		return "", errors.New("AGY_RUNNER_URL is required")
+	}
+	return endpoint, nil
+}
+
+func serveActor() error {
+	endpoint, err := runnerEndpoint(os.Getenv("AGY_RUNNER_URL"))
+	if err != nil {
+		return err
 	}
 	if err := config.MaterializeFromBootstrap(context.Background(), "/config"); err != nil {
 		return err

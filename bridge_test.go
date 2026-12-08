@@ -486,3 +486,65 @@ func TestActorSerializesTurnsPerContext(t *testing.T) {
 		t.Fatalf("expected all context locks cleaned up, %d remaining", remaining)
 	}
 }
+
+func TestRunnerEndpointNormalization(t *testing.T) {
+	for _, tc := range []struct {
+		raw     string
+		want    string
+		wantErr bool
+	}{
+		{raw: "", wantErr: true},
+		{raw: "   ", wantErr: true},
+		{raw: "/", wantErr: true},
+		{raw: "///", wantErr: true},
+		{raw: " / ", wantErr: true},
+		{raw: "http://agy-runner:8080", want: "http://agy-runner:8080"},
+		{raw: "http://agy-runner:8080/", want: "http://agy-runner:8080"},
+		{raw: "http://agy-runner:8080///", want: "http://agy-runner:8080"},
+		{raw: " http://agy-runner:8080/ ", want: "http://agy-runner:8080"},
+	} {
+		got, err := runnerEndpoint(tc.raw)
+		if tc.wantErr {
+			if err == nil {
+				t.Fatalf("runnerEndpoint(%q) = %q, expected error", tc.raw, got)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Fatalf("runnerEndpoint(%q) = (%q, %v), want (%q, nil)", tc.raw, got, err, tc.want)
+		}
+	}
+}
+
+func TestServeActorRejectsSlashOnlyRunnerURL(t *testing.T) {
+	t.Setenv("AGY_RUNNER_URL", "///")
+	if err := serveActor(); err == nil || err.Error() != "AGY_RUNNER_URL is required" {
+		t.Fatalf("serveActor() error = %v, want AGY_RUNNER_URL is required", err)
+	}
+}
+
+func TestActorTrimsTrailingSlashInRequestPath(t *testing.T) {
+	var gotPath string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_ = json.NewEncoder(w).Encode(answer{SessionID: "session-1", Text: "ok"})
+	}))
+	defer server.Close()
+
+	executor := &actorExecutor{
+		endpoint: server.URL + "///",
+		client:   server.Client(),
+		stateDir: t.TempDir(),
+	}
+	req := &a2asrv.ExecutorContext{
+		ContextID: "ctx-1",
+		Message:   a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("hello")),
+	}
+	got, err := executor.prompt(context.Background(), req)
+	if err != nil || got != "ok" {
+		t.Fatalf("prompt() = (%q, %v), want (\"ok\", nil)", got, err)
+	}
+	if gotPath != "/v1/turn" {
+		t.Fatalf("request path = %q, want /v1/turn", gotPath)
+	}
+}
