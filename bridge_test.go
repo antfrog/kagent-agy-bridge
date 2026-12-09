@@ -278,6 +278,82 @@ func TestActorForwardsTemplateInstructions(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("only prepended on first turn per context", func(t *testing.T) {
+		var seen []turn
+		failNext := true
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var input turn
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			seen = append(seen, input)
+			if failNext {
+				failNext = false
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			sessionID := input.SessionID
+			if sessionID == "" {
+				sessionID = "sess-" + input.ContextID
+			}
+			_ = json.NewEncoder(w).Encode(answer{SessionID: sessionID, Text: "ok"})
+		}))
+		defer server.Close()
+
+		executor := &actorExecutor{
+			endpoint:     server.URL,
+			client:       server.Client(),
+			stateDir:     t.TempDir(),
+			instructions: "Diagnose the outage.",
+		}
+		send := func(contextID, msg string) error {
+			req := &a2asrv.ExecutorContext{
+				ContextID: contextID,
+				Message:   a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(msg)),
+			}
+			_, err := executor.prompt(context.Background(), req)
+			return err
+		}
+
+		// Failed first turn does not store a session, so retry still prepends instructions.
+		if err := send("ctx-a", "first"); err == nil {
+			t.Fatal("expected first attempt to fail")
+		}
+		if err := send("ctx-a", "first retry"); err != nil {
+			t.Fatalf("retry error = %v", err)
+		}
+		// Resumed turns omit instructions and get the full 16 KiB budget.
+		if err := send("ctx-a", "second"); err != nil {
+			t.Fatalf("second turn error = %v", err)
+		}
+		fullBudget := strings.Repeat("y", maxPromptBytes)
+		if err := send("ctx-a", fullBudget); err != nil {
+			t.Fatalf("full-budget resumed turn error = %v", err)
+		}
+		// A separate context still gets instructions on its own first turn.
+		if err := send("ctx-b", "hello b"); err != nil {
+			t.Fatalf("ctx-b first turn error = %v", err)
+		}
+
+		want := []string{
+			"Agent instructions:\nDiagnose the outage.\n\nUser message:\nfirst",
+			"Agent instructions:\nDiagnose the outage.\n\nUser message:\nfirst retry",
+			"second",
+			fullBudget,
+			"Agent instructions:\nDiagnose the outage.\n\nUser message:\nhello b",
+		}
+		if len(seen) != len(want) {
+			t.Fatalf("got %d turns, want %d", len(seen), len(want))
+		}
+		for i, w := range want {
+			if seen[i].Prompt != w {
+				t.Fatalf("turn %d prompt mismatch: got %d bytes, want %d bytes", i, len(seen[i].Prompt), len(w))
+			}
+		}
+	})
 }
 
 func TestActorIsolatesSessionsPerContext(t *testing.T) {
