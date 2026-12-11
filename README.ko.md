@@ -28,7 +28,7 @@ flowchart LR
 
 1. **Actor (`agy-bridge actor`)** — kagent의 BYO 에이전트로 실행됩니다. A2A를 통해 텍스트 메시지를 받아 Antigravity 세션 ID를 관리하고, 각 대화 턴을 Runner로 전달합니다.
 2. **Runner (`agy-bridge runner`)** — 프라이빗 네트워크에서 실행됩니다. 공유 Bearer 토큰을 검증한 뒤 `/opt/agy/agy acp`를 stdin/stdout으로 호출하고, Antigravity의 응답을 반환합니다.
-3. **설치 스크립트 (`/usr/local/bin/install-agy`)** — Runner와 함께 init 컨테이너에서 실행됩니다. Google에서 공식 Antigravity CLI를 직접 다운로드하고 SHA-512 체크섬과 버전을 검증한 뒤 `/opt/agy/agy`에 설치합니다.
+3. **설치 스크립트 (`/usr/local/bin/install-agy`)** — Runner와 함께 init 컨테이너에서 실행됩니다. 파드 기동 시 Google 공식 릴리스 매니페스트에서 최신 Antigravity CLI를 조회하거나(`AGY_VERSION` 미지정 시) 지정한 버전을 다운로드하고, SHA-512 체크섬과 버전을 검증한 뒤 `/opt/agy/agy`에 설치합니다.
 
 ---
 
@@ -48,6 +48,8 @@ flowchart LR
 브리지 이미지를 **프라이빗 네트워크**에서 `runner` 인자와 함께 실행하세요.
 
 - **Init 컨테이너**: 동일한 이미지의 엔트리포인트를 `/usr/local/bin/install-agy`로 실행합니다. init 컨테이너와 Runner 컨테이너 모두 `/opt/agy` 경로에 쓰기 가능한 공유 볼륨을 마운트하세요.
+  - 기본값(`AGY_VERSION` 미지정 또는 `latest`)에서는 파드가 기동할 때마다 Google 공식 릴리스 매니페스트를 확인해 최신 Antigravity CLI를 설치하거나 업데이트합니다(`/opt/agy/agy`가 이미 목표 버전과 같으면 재다운로드를 생략합니다).
+  - 특정 버전을 고정하려면 `AGY_VERSION`(예: `1.5.25-4542227695927296`)과 `AGY_SHA512`를 함께 설정하세요(사용자 지정 HTTPS 미러를 쓸 경우 `AGY_URL`도 지정할 수 있습니다).
 - **쓰기 가능한 디렉터리**: Runner의 홈 디렉터리(`/home/agy`)와 작업 공간(`/tmp`)에 쓰기 가능한 스토리지를 마운트하세요(UID/GID `1000`이 쓸 수 있어야 합니다).
 - **인증 토큰**: `AGY_BRIDGE_TOKEN` 환경 변수를 Kubernetes Secret으로 주입하세요(**32바이트 이상**이어야 합니다).
 - **포트 및 헬스 체크**: Runner는 `8080` 포트에서 요청을 수신하며 `GET /readyz` 엔드포인트를 제공합니다(HTTP 서버가 정상 동작 중이면 `204` 반환).
@@ -77,7 +79,7 @@ kagent BYO 에이전트에서 동일한 이미지를 `actor` 인자와 함께 �
 
 | 구성 요소 | 인자 / 엔트리포인트 | 환경 변수 | 볼륨 / 경로 | 네트워크 |
 | --- | --- | --- | --- | --- |
-| **Init 컨테이너** | `/usr/local/bin/install-agy` | — | `/opt/agy` (쓰기 가능, Runner와 공유) | Google로의 아웃바운드 HTTPS |
+| **Init 컨테이너** | `/usr/local/bin/install-agy` | `AGY_VERSION` (선택, 기본 `latest`), `AGY_SHA512` (선택; 과거 버전 고정 또는 `AGY_URL` 사용 시 필수), `AGY_URL` (선택) | `/opt/agy` (쓰기 가능, Runner와 공유) | Google로의 아웃바운드 HTTPS |
 | **Runner** | `runner` | `AGY_BRIDGE_TOKEN` (Secret, 32바이트 이상) | `/opt/agy` (init에서 공유), `/home/agy` (쓰기 가능), `/tmp` (쓰기 가능) | `:8080` 수신 (`GET /readyz`, `POST /v1/turn`) |
 | **Actor** | `actor` | `AGY_RUNNER_URL` | `/config` (kagent 부트스트랩), `/data` (세션 상태) | kagent A2A; Substrate를 통해 Runner 호출 |
 

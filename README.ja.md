@@ -28,7 +28,7 @@ flowchart LR
 
 1. **Actor (`agy-bridge actor`)** — kagent の BYO エージェントとして動作します。A2A 経由でテキストメッセージを受け取り、Antigravity のセッション ID を管理しながら各ターンを Runner に転送します。
 2. **Runner (`agy-bridge runner`)** — プライベートネットワーク上で動作します。共有の Bearer トークンを検証し、標準入出力（stdin/stdout）経由で `/opt/agy/agy acp` を呼び出して応答を返します。
-3. **インストーラー (`/usr/local/bin/install-agy`)** — Runner と同じ Pod 内の init コンテナで実行します。Google から公式の Antigravity CLI を直接ダウンロードし、SHA-512 チェックサムとバージョンを検証した上で `/opt/agy/agy` に配置します。
+3. **インストーラー (`/usr/local/bin/install-agy`)** — Runner と同じ Pod 内の init コンテナで実行します。Pod 起動時に Google の公式リリースマニフェストから最新の Antigravity CLI を取得する（または `AGY_VERSION` で指定したバージョンを取得する）仕組みで、SHA-512 チェックサムとバージョンを検証した上で `/opt/agy/agy` に配置します。
 
 ---
 
@@ -48,6 +48,8 @@ flowchart LR
 ブリッジイメージを**プライベートネットワーク**上で `runner` 引数を指定して実行します。
 
 - **Init コンテナ**: 同じイメージをエントリポイント `/usr/local/bin/install-agy` で実行します。init コンテナと Runner コンテナの両方に、書き込み可能な共有ボリュームを `/opt/agy` としてマウントしてください。
+  - デフォルト（`AGY_VERSION` 未設定または `latest`）では、Pod 起動時に Google の公式リリースマニフェストを確認し、最新の Antigravity CLI をインストールまたは更新します（`/opt/agy/agy` がすでに対象バージョンと一致する場合は再ダウンロードをスキップします）。
+  - 特定バージョンに固定する場合は、`AGY_VERSION`（例: `1.5.25-4542227695927296`）と `AGY_SHA512` を設定してください（カスタム HTTPS ミラーを使う場合は `AGY_URL` も指定できます）。
 - **書き込み可能なディレクトリ**: Runner のホームディレクトリ（`/home/agy`）と作業領域（`/tmp`）に書き込み可能なストレージをマウントしてください（UID/GID `1000` から書き込み可能である必要があります）。
 - **認証トークン**: Kubernetes Secret から `AGY_BRIDGE_TOKEN` を設定してください（**32 バイト以上**が必要です）。
 - **ポートとヘルスチェック**: Runner はポート `8080` で待ち受け、`GET /readyz` を提供します（HTTP サーバー稼働時に `204` を返します）。
@@ -77,7 +79,7 @@ kagent の BYO エージェントで、同じイメージを `actor` 引数を�
 
 | コンポーネント | 引数 / エントリポイント | 環境変数 | ボリューム / パス | ネットワーク |
 | --- | --- | --- | --- | --- |
-| **Init コンテナ** | `/usr/local/bin/install-agy` | — | `/opt/agy`（書き込み可、Runner と共有） | Google へのアウトバウンド HTTPS |
+| **Init コンテナ** | `/usr/local/bin/install-agy` | `AGY_VERSION`（任意、デフォルト `latest`）、`AGY_SHA512`（任意、過去バージョンの固定または `AGY_URL` 指定時は必須）、`AGY_URL`（任意） | `/opt/agy`（書き込み可、Runner と共有） | Google へのアウトバウンド HTTPS |
 | **Runner** | `runner` | `AGY_BRIDGE_TOKEN`（Secret、32 バイト以上） | `/opt/agy`（init と共有）、`/home/agy`（書き込み可）、`/tmp`（書き込み可） | `:8080` で待機（`GET /readyz`, `POST /v1/turn`） |
 | **Actor** | `actor` | `AGY_RUNNER_URL` | `/config`（kagent ブートストラップ）、`/data`（セッション状態） | kagent A2A、Substrate 経由で Runner へ送信 |
 
