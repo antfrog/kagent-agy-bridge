@@ -1,4 +1,4 @@
-module github.com/antfrog/kagent-agy-bridge
+module github.com/antfrog/byo-cli-agents
 
 go 1.27.3
 

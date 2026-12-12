@@ -141,14 +141,14 @@ func (e *actorExecutor) prompt(ctx context.Context, request *a2asrv.ExecutorCont
 	}
 	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(e.endpoint, "/")+"/v1/turn", bytes.NewReader(payload))
 	if err != nil {
-		return "", errors.New("Invalid Antigravity bridge address")
+		return "", errors.New("Invalid Antigravity runner address")
 	}
 	httpRequest.Header.Set("Content-Type", "application/json")
 	// The Substrate egress gateway replaces this placeholder with the scoped Secret.
 	httpRequest.Header.Set("Authorization", "Bearer placeholder")
 	resp, err := e.client.Do(httpRequest)
 	if err != nil {
-		return "", errors.New("Could not reach the Antigravity bridge")
+		return "", errors.New("Could not reach the Antigravity runner")
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {

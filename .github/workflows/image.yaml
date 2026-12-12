@@ -1,4 +1,4 @@
-name: Bridge image
+name: Container image
 
 on:
   pull_request:
@@ -20,10 +20,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Build and run Go tests
-        run: docker buildx build --platform linux/amd64 --load --tag agy-bridge:ci .
+        run: docker buildx build --platform linux/amd64 --load --tag byo-cli-agents:ci .
       - name: Verify Antigravity installation
         run: |
-          docker run --rm --entrypoint /bin/sh agy-bridge:ci -eu -c '
+          docker run --rm --entrypoint /bin/sh byo-cli-agents:ci -eu -c '
             AGY_VERSION=1.5.25-4542227695927296 \
             AGY_SHA512=2b61481376d21aae1bd1f940b23b10a84aa7c123e7fd6c07983b9de1899969eabdc1a19a480d4aa94a30eed02ab7f4a6eefae5922c67f486aea93fb8b5f8820a \
             /usr/local/bin/install-agy

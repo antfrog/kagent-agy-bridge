@@ -1,16 +1,16 @@
-# kagent-agy-bridge
+# byo-cli-agents
 
-[![Build](https://img.shields.io/github/actions/workflow/status/antfrog/kagent-agy-bridge/image.yaml?branch=main&label=build)](https://github.com/antfrog/kagent-agy-bridge/actions/workflows/image.yaml)
-[![Lint](https://img.shields.io/github/actions/workflow/status/antfrog/kagent-agy-bridge/lint.yaml?branch=main&label=lint)](https://github.com/antfrog/kagent-agy-bridge/actions/workflows/lint.yaml)
-[![GHCR](https://ghcr-badge.egpl.dev/antfrog/kagent-agy-bridge/latest_tag?label=ghcr&color=%23007ec6)](https://github.com/antfrog/kagent-agy-bridge/pkgs/container/kagent-agy-bridge)
-[![Go Version](https://img.shields.io/github/go-mod/go-version/antfrog/kagent-agy-bridge)](go.mod)
-[![License](https://img.shields.io/github/license/antfrog/kagent-agy-bridge)](LICENSE)
+[![Build](https://img.shields.io/github/actions/workflow/status/antfrog/byo-cli-agents/image.yaml?branch=main&label=build)](https://github.com/antfrog/byo-cli-agents/actions/workflows/image.yaml)
+[![Lint](https://img.shields.io/github/actions/workflow/status/antfrog/byo-cli-agents/lint.yaml?branch=main&label=lint)](https://github.com/antfrog/byo-cli-agents/actions/workflows/lint.yaml)
+[![GHCR](https://ghcr-badge.egpl.dev/antfrog/byo-cli-agents/latest_tag?label=ghcr&color=%23007ec6)](https://github.com/antfrog/byo-cli-agents/pkgs/container/byo-cli-agents)
+[![Go Version](https://img.shields.io/github/go-mod/go-version/antfrog/byo-cli-agents)](go.mod)
+[![License](https://img.shields.io/github/license/antfrog/byo-cli-agents)](LICENSE)
 
 [English](README.md) | 한국어 | [日本語](README.ja.md)
 
-[kagent](https://kagent.dev/)에서 [Antigravity CLI (`agy`)](https://antigravity.google/docs/install/?tab=cli)를 BYO(Bring Your Own) 에이전트로 사용할 수 있게 해 주는 브리지입니다.
+OAuth로 로그인한 코딩 CLI를 Kubernetes에서 BYO(Bring Your Own) **A2A(Agent-to-Agent)** 에이전트로 실행하는 프로젝트입니다.
 
-`kagent-agy-bridge`는 kagent의 A2A(Agent-to-Agent) 텍스트 채팅 인터페이스와 Antigravity CLI의 ACP(Agent Client Protocol)를 연결하여, Kubernetes 환경에서 Antigravity를 kagent 에이전트로 실행할 수 있게 해 줍니다.
+`byo-cli-agents`는 CLI 기반 에이전트를 A2A 텍스트 채팅 프로토콜로 제공합니다(현재 [kagent](https://kagent.dev/) BYO 에이전트 런타임과 연동되어 [Antigravity CLI (`agy`)](https://antigravity.google/docs/install/?tab=cli)를 ACP로 지원하며, 추가 OAuth CLI 백엔드를 확장할 예정입니다).
 
 ---
 
@@ -20,14 +20,14 @@
 
 ```mermaid
 flowchart LR
-    K["kagent"] -->|"A2A 텍스트 채팅"| A["Actor (agy-bridge actor)"]
+    K["kagent (A2A)"] -->|"A2A 텍스트 채팅"| A["Actor (byo-cli-agents actor)"]
     A -->|"HTTP POST /v1/turn + 플레이스홀더 토큰"| E["Agent Substrate Egress"]
-    E -->|"AGY_BRIDGE_TOKEN으로 치환"| R["Runner (agy-bridge runner)"]
+    E -->|"AGY_BRIDGE_TOKEN으로 치환"| R["Runner (byo-cli-agents runner)"]
     R -->|"stdin/stdout ACP 통신"| CLI["Antigravity CLI (/opt/agy/agy)"]
 ```
 
-1. **Actor (`agy-bridge actor`)** — kagent의 BYO 에이전트로 실행됩니다. A2A를 통해 텍스트 메시지를 받아 Antigravity 세션 ID를 관리하고, 각 대화 턴을 Runner로 전달합니다.
-2. **Runner (`agy-bridge runner`)** — 프라이빗 네트워크에서 실행됩니다. 공유 Bearer 토큰을 검증한 뒤 `/opt/agy/agy acp`를 stdin/stdout으로 호출하고, Antigravity의 응답을 반환합니다.
+1. **Actor (`byo-cli-agents actor`)** — kagent의 BYO A2A 에이전트로 실행됩니다. A2A를 통해 텍스트 메시지를 받아 컨텍스트별 Antigravity 세션 ID를 관리하고, 각 대화 턴을 Runner로 전달합니다.
+2. **Runner (`byo-cli-agents runner`)** — 프라이빗 네트워크에서 실행됩니다. 공유 Bearer 토큰을 검증한 뒤 `/opt/agy/agy acp`를 stdin/stdout으로 호출하고, Antigravity의 응답을 반환합니다.
 3. **설치 스크립트 (`/usr/local/bin/install-agy`)** — Runner와 함께 init 컨테이너에서 실행됩니다. 파드 기동 시 Google 공식 릴리스 매니페스트에서 최신 Antigravity CLI를 조회하거나(`AGY_VERSION` 미지정 시) 지정한 버전을 다운로드하고, SHA-512 체크섬과 버전을 검증한 뒤 `/opt/agy/agy`에 설치합니다.
 
 ---
@@ -45,7 +45,7 @@ flowchart LR
 
 ### 1. Runner 배포
 
-브리지 이미지를 **프라이빗 네트워크**에서 `runner` 인자와 함께 실행하세요.
+컨테이너 이미지를 **프라이빗 네트워크**에서 `runner` 인자와 함께 실행하세요.
 
 - **Init 컨테이너**: 동일한 이미지의 엔트리포인트를 `/usr/local/bin/install-agy`로 실행합니다. init 컨테이너와 Runner 컨테이너 모두 `/opt/agy` 경로에 쓰기 가능한 공유 볼륨을 마운트하세요.
   - 기본값(`AGY_VERSION` 미지정 또는 `latest`)에서는 파드가 기동할 때마다 Google 공식 릴리스 매니페스트를 확인해 최신 Antigravity CLI를 설치하거나 업데이트합니다(`/opt/agy/agy`가 이미 목표 버전과 같으면 재다운로드를 생략합니다).
@@ -91,7 +91,7 @@ kagent BYO 에이전트에서 동일한 이미지를 `actor` 인자와 함께 �
 - **텍스트 전용**: 텍스트 메시지만 지원합니다(프롬프트 최대 16 KiB, 응답 최대 256 KiB, 턴당 타임아웃 2분).
 - **한 번에 하나의 턴만 처리**: Runner는 동시에 하나의 요청만 처리하며, 중복 요청 시 HTTP `429`를 반환합니다.
 - **Plan 모드**: Antigravity는 `plan` 모드로 실행되며, ACP 도구 및 권한 요청은 자동으로 거절됩니다.
-- **이용 약관**: 컨테이너 이미지에는 브리지와 설치 스크립트만 포함되어 있으며, Antigravity CLI는 설치 스크립트가 Google에서 직접 다운로드합니다. Antigravity 사용에는 [Google 이용 약관](https://antigravity.google/terms)이 적용됩니다.
+- **이용 약관**: 컨테이너 이미지에는 이 런타임과 설치 스크립트만 포함되어 있으며, Antigravity CLI는 설치 스크립트가 Google에서 직접 다운로드합니다. Antigravity 사용에는 [Google 이용 약관](https://antigravity.google/terms)이 적용됩니다.
 
 ---
 
@@ -104,16 +104,16 @@ kagent BYO 에이전트에서 동일한 이미지를 `actor` 인자와 함께 �
 go test -mod=readonly ./...
 
 # 컨테이너 이미지 빌드
-docker buildx build --platform linux/amd64 --load -t agy-bridge:local .
+docker buildx build --platform linux/amd64 --load -t byo-cli-agents:local .
 
 # Antigravity CLI 설치 스크립트 스모크 테스트
-docker run --rm --entrypoint /usr/local/bin/install-agy agy-bridge:local
+docker run --rm --entrypoint /usr/local/bin/install-agy byo-cli-agents:local
 ```
 
 ### CI 및 이미지 배포
 
 - **Pull Request 및 `main` 푸시** 시 `linux/amd64` 이미지 빌드, Go 테스트, CLI 설치 스모크 테스트, 린트 검사(`gofmt`, `go vet`, `shellcheck`)가 자동으로 실행됩니다.
-- **릴리스**는 `main` 브랜치의 커밋에 `vMAJOR.MINOR.PATCH` 태그를 푸시하면 트리거됩니다. GitHub Actions가 저장소의 `GITHUB_TOKEN`을 사용해 `ghcr.io/antfrog/kagent-agy-bridge`에 이미지를 게시합니다.
+- **릴리스**는 `main` 브랜치의 커밋에 `vMAJOR.MINOR.PATCH` 태그를 푸시하면 트리거됩니다. GitHub Actions가 저장소의 `GITHUB_TOKEN`을 사용해 `ghcr.io/antfrog/byo-cli-agents`에 이미지를 게시합니다.
 - **메인테이너 체크리스트**:
   - `v*` 태그의 생성 및 수정 권한은 메인테이너로 제한하세요.
   - 첫 이미지 게시 후 GHCR 패키지를 공개(public)로 전환하세요.

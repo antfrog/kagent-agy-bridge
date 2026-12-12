@@ -31,7 +31,7 @@ type answer struct {
 
 func main() {
 	if len(os.Args) != 2 {
-		log.Fatal("usage: agy-bridge actor|runner")
+		log.Fatal("usage: byo-cli-agents actor|runner")
 	}
 	var err error
 	switch os.Args[1] {
@@ -40,7 +40,7 @@ func main() {
 	case "runner":
 		err = serveRunner()
 	default:
-		log.Fatal("usage: agy-bridge actor|runner")
+		log.Fatal("usage: byo-cli-agents actor|runner")
 	}
 	if err != nil {
 		log.Fatal(err)

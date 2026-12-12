@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidelines for coding agents working in `kagent-agy-bridge`.
+Guidelines for coding agents working in `byo-cli-agents`.
 
 ## Git Worktree Workflow (Required)
 
@@ -23,7 +23,7 @@ Always do all work inside a dedicated git worktree under `.worktrees/` (already 
 
 ## Repository Overview
 
-- `main.go` — CLI entrypoint (`agy-bridge actor|runner`) and shared request/response types & limits.
+- `main.go` — CLI entrypoint (`byo-cli-agents actor|runner`) and shared request/response types & limits.
 - `actor.go` — kagent BYO A2A actor server; manages `/data/sessions/<sha256(ContextID)>` and calls the runner at `AGY_RUNNER_URL`.
 - `runner.go` — Private HTTP runner (`:8080`, `GET /readyz`, `POST /v1/turn`); authenticates via `AGY_BRIDGE_TOKEN` and runs `/opt/agy/agy acp` over stdin/stdout.
 - `bridge_test.go` — Go unit tests for ACP session handling and runner token validation.
@@ -46,10 +46,10 @@ go test -mod=readonly ./...
 shellcheck install-agy.sh
 
 # Container image build (when Dockerfile, Go code, or install-agy.sh changes)
-docker buildx build --platform linux/amd64 --load -t agy-bridge:local .
+docker buildx build --platform linux/amd64 --load -t byo-cli-agents:local .
 
 # Installer smoke test (when install-agy.sh or Dockerfile changes)
-docker run --rm --entrypoint /usr/local/bin/install-agy agy-bridge:local
+docker run --rm --entrypoint /usr/local/bin/install-agy byo-cli-agents:local
 ```
 
 ## Documentation
