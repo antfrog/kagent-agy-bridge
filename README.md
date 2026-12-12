@@ -28,7 +28,7 @@ flowchart LR
 
 1. **Actor (`agy-bridge actor`)** — Runs as your kagent BYO agent. It receives text messages over A2A, tracks the Antigravity session ID, and forwards each turn to the Runner.
 2. **Runner (`agy-bridge runner`)** — Runs on a private network. It validates the shared bearer token, launches `/opt/agy/agy acp` over stdin/stdout, and returns Antigravity's response.
-3. **Installer (`/usr/local/bin/install-agy`)** — Runs in an init container alongside the Runner. It downloads the official Antigravity CLI directly from Google, verifies its SHA-512 checksum and version, and installs it to `/opt/agy/agy`.
+3. **Installer (`/usr/local/bin/install-agy`)** — Runs in an init container alongside the Runner. On pod startup, it resolves the latest official Antigravity CLI release from Google (or a pinned version via `AGY_VERSION`), verifies its SHA-512 checksum and version, and installs it to `/opt/agy/agy`.
 
 ---
 
@@ -48,6 +48,8 @@ flowchart LR
 Run the bridge image on a **private network** with the `runner` argument:
 
 - **Init container**: Use the same image with entrypoint `/usr/local/bin/install-agy`. Mount a shared writable volume at `/opt/agy` in both the init container and the Runner container.
+  - By default (`AGY_VERSION` unset or `latest`), the installer checks Google's official release manifest on pod startup and installs or updates to the latest Antigravity CLI (skipping re-download if `/opt/agy/agy` already matches the target version).
+  - To pin a specific release, set `AGY_VERSION` (for example, `1.5.25-4542227695927296`) together with `AGY_SHA512` (and optionally `AGY_URL` for a custom HTTPS mirror).
 - **Writable directories**: Mount writable storage for the Runner's home directory at `/home/agy` and workspace area under `/tmp` (owned by or writable by UID/GID `1000`).
 - **Authentication token**: Set `AGY_BRIDGE_TOKEN` from a Kubernetes Secret (must be at least **32 bytes**).
 - **Port & health check**: The Runner listens on port `8080` and exposes `GET /readyz` (returns HTTP `204` when the HTTP server is up).
@@ -77,7 +79,7 @@ Configure your kagent BYO agent to use the same image with the `actor` argument:
 
 | Component | Argument / Entrypoint | Environment Variables | Volumes / Paths | Network |
 | --- | --- | --- | --- | --- |
-| **Init container** | `/usr/local/bin/install-agy` | — | `/opt/agy` (writable, shared with Runner) | Outbound HTTPS to Google |
+| **Init container** | `/usr/local/bin/install-agy` | `AGY_VERSION` (optional, default `latest`), `AGY_SHA512` (optional; required for older pinned versions or `AGY_URL`), `AGY_URL` (optional) | `/opt/agy` (writable, shared with Runner) | Outbound HTTPS to Google |
 | **Runner** | `runner` | `AGY_BRIDGE_TOKEN` (Secret, ≥ 32 bytes) | `/opt/agy` (from init), `/home/agy` (writable), `/tmp` (writable) | Listens on `:8080` (`GET /readyz`, `POST /v1/turn`) |
 | **Actor** | `actor` | `AGY_RUNNER_URL` | `/config` (kagent bootstrap), `/data` (session state) | A2A via kagent; egress to Runner via Substrate |
 
